@@ -1,0 +1,172 @@
+'use strict';
+
+import * as THREE from './lib/three.module.js';
+
+// Orbit + vertical-pan controls tailored to the tower:
+//  - left drag  : orbit (azimuth + polar) around the target
+//  - right drag : pan the target up/down the tower (and azimuth on x)
+//  - wheel      : dolly the radius in/out (small enough to pass through walls)
+// Damped, but with NO idle motion: when input stops and damping settles,
+// nothing moves on its own.
+export class TowerControls {
+  constructor(camera, dom) {
+    this.camera = camera;
+    this.dom = dom;
+
+    this.target = new THREE.Vector3(0, 0, 0);
+    this.targetGoal = this.target.clone();
+
+    // Spherical coordinates of the camera relative to the target.
+    this.radius = 26;
+    this.theta = Math.PI * 0.25;     // azimuth
+    this.phi = Math.PI * 0.46;       // polar (from +Y)
+    this.radiusGoal = this.radius;
+    this.thetaGoal = this.theta;
+    this.phiGoal = this.phi;
+
+    this.minRadius = 0.6;
+    this.maxRadius = 200;
+    this.minPhi = 0.12;
+    this.maxPhi = Math.PI - 0.12;
+    this.damping = 0.14;
+    this.minY = -1e6;
+    this.maxY = 1e6;
+
+    this._dragging = null; // 'orbit' | 'pan'
+    this._lastX = 0;
+    this._lastY = 0;
+    this.changed = true;
+    // When false, user input is ignored (e.g. while the tower is still loading)
+    // but update() still runs so the camera can settle into its framing.
+    this.enabled = true;
+
+    this._bind();
+  }
+
+  _bind() {
+    const dom = this.dom;
+    dom.addEventListener('contextmenu', (e) => e.preventDefault());
+    dom.addEventListener('pointerdown', (e) => this._onDown(e));
+    window.addEventListener('pointermove', (e) => this._onMove(e));
+    window.addEventListener('pointerup', (e) => this._onUp(e));
+    dom.addEventListener('wheel', (e) => this._onWheel(e), { passive: false });
+  }
+
+  _onDown(e) {
+    if (!this.enabled) return;
+    if (e.button === 0) this._dragging = 'orbit';
+    else if (e.button === 2) this._dragging = 'pan';
+    else return;
+    this._lastX = e.clientX;
+    this._lastY = e.clientY;
+    this.dom.classList.add('grabbing');
+    try { this.dom.setPointerCapture(e.pointerId); } catch (_) {}
+  }
+
+  _onMove(e) {
+    if (!this._dragging) return;
+    const dx = e.clientX - this._lastX;
+    const dy = e.clientY - this._lastY;
+    this._lastX = e.clientX;
+    this._lastY = e.clientY;
+
+    if (this._dragging === 'orbit') {
+      this.thetaGoal -= dx * 0.006;
+      this.phiGoal = clamp(this.phiGoal - dy * 0.006, this.minPhi, this.maxPhi);
+    } else if (this._dragging === 'pan') {
+      // Vertical drag moves the target up/down the tower; horizontal nudges azimuth.
+      const speed = Math.max(0.04, this.radius * 0.012);
+      this.targetGoal.y = clamp(this.targetGoal.y + dy * speed, this.minY, this.maxY);
+      this.thetaGoal -= dx * 0.004;
+    }
+    this.changed = true;
+  }
+
+  _onUp() {
+    this._dragging = null;
+    this.dom.classList.remove('grabbing');
+  }
+
+  _onWheel(e) {
+    if (!this.enabled) return;
+    e.preventDefault();
+    const factor = Math.exp(e.deltaY * 0.0011);
+    this.radiusGoal = clamp(this.radiusGoal * factor, this.minRadius, this.maxRadius);
+    this.changed = true;
+  }
+
+  // Smoothly move the orbit to look at a point at a given distance.
+  focus(point, radius) {
+    this.targetGoal.copy(point);
+    if (radius != null) this.radiusGoal = clamp(radius, this.minRadius, this.maxRadius);
+    this.changed = true;
+  }
+
+  // Snapshot the current orbit goal so it can be restored later (e.g. returning
+  // from an image close-up to the pre-click position).
+  getView() {
+    return {
+      target: this.targetGoal.clone(),
+      radius: this.radiusGoal,
+      theta: this.thetaGoal,
+      phi: this.phiGoal,
+    };
+  }
+
+  // Camera preset: set any of target / radius / azimuth / polar. Only the
+  // provided fields change; pan and zoom behaviour are otherwise untouched.
+  setView({ target, radius, theta, phi }) {
+    if (target) this.targetGoal.copy(target);
+    if (radius != null) this.radiusGoal = clamp(radius, this.minRadius, this.maxRadius);
+    if (theta != null) this.thetaGoal = theta;
+    if (phi != null) this.phiGoal = clamp(phi, this.minPhi, this.maxPhi);
+    this.changed = true;
+  }
+
+  // Fit a bounding box in view from outside.
+  frame(box) {
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    this.targetGoal.copy(center);
+    const maxDim = Math.max(size.x, size.y, size.z);
+    const fov = (this.camera.fov * Math.PI) / 180;
+    this.radiusGoal = clamp((maxDim / (2 * Math.tan(fov / 2))) * 1.25, this.minRadius, this.maxRadius);
+    this.phiGoal = Math.PI * 0.46;
+    this.changed = true;
+  }
+
+  setVerticalLimits(minY, maxY) {
+    this.minY = minY;
+    this.maxY = maxY;
+  }
+
+  update() {
+    const d = this.damping;
+    this.theta += (this.thetaGoal - this.theta) * d;
+    this.phi += (this.phiGoal - this.phi) * d;
+    this.radius += (this.radiusGoal - this.radius) * d;
+    this.target.lerp(this.targetGoal, d);
+
+    const settled =
+      Math.abs(this.thetaGoal - this.theta) < 1e-4 &&
+      Math.abs(this.phiGoal - this.phi) < 1e-4 &&
+      Math.abs(this.radiusGoal - this.radius) < 1e-3 &&
+      this.target.distanceToSquared(this.targetGoal) < 1e-6;
+
+    const sinPhi = Math.sin(this.phi);
+    this.camera.position.set(
+      this.target.x + this.radius * sinPhi * Math.sin(this.theta),
+      this.target.y + this.radius * Math.cos(this.phi),
+      this.target.z + this.radius * sinPhi * Math.cos(this.theta)
+    );
+    this.camera.lookAt(this.target);
+
+    const moved = this.changed;
+    if (settled) this.changed = false;
+    return moved; // true while anything is still moving
+  }
+}
+
+function clamp(v, lo, hi) {
+  return Math.min(hi, Math.max(lo, v));
+}

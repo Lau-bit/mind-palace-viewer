@@ -1,0 +1,275 @@
+:root {
+  --bg: #05070d;
+  --panel: rgba(14, 18, 28, 0.92);
+  --panel-border: rgba(120, 160, 220, 0.18);
+  --text: #d7e2f2;
+  --muted: #7d8aa0;
+  --accent: #4fa8ff;
+  --accent-dim: rgba(79, 168, 255, 0.18);
+  --shadow: 0 10px 40px rgba(0, 0, 0, 0.55);
+}
+
+* { box-sizing: border-box; }
+
+/* The `hidden` attribute must win over component display rules below
+   (.panel uses display:flex, .icon-btn uses display:inline-flex, etc.). */
+[hidden] { display: none !important; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
+  user-select: none;
+}
+
+#scene {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+}
+#scene.grabbing { cursor: grabbing; }
+
+/* ---------- Overlay ---------- */
+.overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(ellipse at center, rgba(20, 28, 44, 0.6), rgba(3, 5, 10, 0.92));
+  z-index: 30;
+  transition: opacity 0.35s ease;
+}
+.overlay.hidden { opacity: 0; pointer-events: none; }
+.overlay-card {
+  text-align: center;
+  padding: 40px 48px;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  max-width: 420px;
+}
+.overlay-card h1 {
+  margin: 0 0 8px;
+  font-weight: 300;
+  letter-spacing: 6px;
+  font-size: 28px;
+  text-transform: uppercase;
+  color: #eaf1fb;
+}
+.overlay-card p { color: var(--muted); margin: 0 0 22px; line-height: 1.5; }
+.overlay-actions { display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
+
+.progress {
+  margin-top: 20px;
+  height: 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.progress-bar {
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  transition: width 0.15s ease;
+}
+
+/* ---------- Buttons ---------- */
+.btn {
+  appearance: none;
+  border: 1px solid var(--panel-border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  padding: 9px 18px;
+  border-radius: 9px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.btn:hover { background: rgba(255, 255, 255, 0.09); border-color: var(--accent); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #04101f; font-weight: 600; }
+.btn.primary:hover { background: #6bb8ff; }
+
+/* Build button highlights when there are unbuilt structural changes. */
+.btn.build-btn.pending {
+  box-shadow: 0 0 0 2px var(--accent), 0 0 16px rgba(79, 168, 255, 0.6);
+}
+.btn.build-btn.pending::after { content: ' •'; }
+
+.icon-btn {
+  appearance: none;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--panel-border);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 9px;
+  font-size: 16px;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.icon-btn:hover { background: var(--accent-dim); border-color: var(--accent); color: #fff; }
+
+/* ---------- Toolbar ---------- */
+.ui { position: fixed; top: 14px; left: 14px; z-index: 20; transition: opacity 0.2s ease; }
+.ui.hidden { opacity: 0; pointer-events: none; }
+.toolbar { display: flex; align-items: center; gap: 8px; }
+.status { margin-left: 8px; color: var(--muted); font-size: 12px; max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.ui-restore { position: fixed; top: 14px; left: 14px; z-index: 21; }
+
+.ui-right { left: auto; right: 14px; }
+
+/* ---------- Panels ---------- */
+.panel {
+  position: fixed;
+  top: 60px;
+  left: 14px;
+  width: 320px;
+  max-height: calc(100vh - 80px);
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(12px);
+  z-index: 25;
+}
+.panel-right { left: auto; right: 14px; }
+#camera { width: 160px; } /* camera menu is 50% narrower than other panels */
+
+/* Camera preset / tower buttons stack full-width. */
+.cam-btn { display: block; width: 100%; margin-bottom: 8px; text-align: left; }
+.cam-towers { display: flex; flex-direction: column; gap: 8px; }
+.cam-towers .btn { text-align: left; }
+
+.panel-head, .panel-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--panel-border);
+}
+.panel-foot { border-bottom: none; border-top: 1px solid var(--panel-border); gap: 8px; }
+.panel-head h2 { margin: 0; font-size: 15px; font-weight: 500; letter-spacing: 0.5px; }
+.panel-body { padding: 14px; overflow-y: auto; }
+.icon-btn.close { width: 28px; height: 28px; font-size: 13px; }
+
+/* ---------- Settings controls ---------- */
+.field { margin-bottom: 16px; }
+.field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; letter-spacing: 0.4px; }
+.field .row { display: flex; align-items: center; gap: 10px; }
+.field input[type="range"] { flex: 1; accent-color: var(--accent); }
+.field .val { width: 42px; text-align: right; font-variant-numeric: tabular-nums; color: var(--text); }
+.field select, .field input[type="text"], .field input[type="number"] {
+  width: 100%;
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid var(--panel-border);
+  color: var(--text);
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.field.check { display: flex; align-items: center; justify-content: space-between; }
+.field.check label { margin: 0; color: var(--text); font-size: 13px; }
+.switch { position: relative; width: 40px; height: 22px; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.switch .track {
+  position: absolute; inset: 0; border-radius: 22px;
+  background: rgba(255,255,255,0.12); transition: background 0.15s; cursor: pointer;
+}
+.switch .track::before {
+  content: ""; position: absolute; height: 16px; width: 16px; left: 3px; top: 3px;
+  background: #cfd8e6; border-radius: 50%; transition: transform 0.15s;
+}
+.switch input:checked + .track { background: var(--accent); }
+.switch input:checked + .track::before { transform: translateX(18px); background: #04101f; }
+
+.section-title { font-size: 11px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--muted); margin: 4px 0 12px; border-bottom: 1px solid var(--panel-border); padding-bottom: 6px; }
+
+/* Category include checkboxes */
+.cat-list { display: flex; flex-direction: column; gap: 8px; }
+.cat-row { display: flex; align-items: center; gap: 9px; cursor: pointer; font-size: 13px; }
+.cat-row input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
+
+/* ---------- Info ---------- */
+.controls-list { display: grid; grid-template-columns: auto 1fr; gap: 7px 16px; margin: 0 0 16px; }
+.controls-list dt { color: var(--accent); font-weight: 500; white-space: nowrap; }
+.controls-list dd { margin: 0; color: var(--text); }
+.stats { font-size: 13px; color: var(--text); margin-bottom: 12px; line-height: 1.7; }
+.stats b { color: var(--accent); font-weight: 600; }
+.muted { color: var(--muted); font-size: 12px; line-height: 1.5; }
+
+/* ---------- Loading spinner ---------- */
+.loading-spinner {
+  position: fixed;
+  left: 50%;
+  bottom: 40px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 20px;
+  background: rgba(5, 8, 14, 0.82);
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 13px;
+  pointer-events: none; /* never blocks the menu */
+  z-index: 18;
+  backdrop-filter: blur(8px);
+}
+.loading-spinner .cancel {
+  pointer-events: auto; /* but the cancel button itself is clickable */
+  appearance: none;
+  border: 1px solid var(--panel-border);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  padding: 4px 12px;
+  border-radius: 7px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.loading-spinner .cancel:hover { background: var(--accent-dim); border-color: var(--accent); }
+.spinner {
+  width: 18px;
+  height: 18px;
+  border: 2px solid rgba(255, 255, 255, 0.15);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.loading-spinner.canceled .spinner { display: none; } /* no spin once canceled */
+
+/* ---------- Hover label ---------- */
+.hover-label {
+  position: fixed;
+  transform: translate(-50%, -140%);
+  background: rgba(5, 8, 14, 0.85);
+  border: 1px solid var(--panel-border);
+  color: var(--text);
+  padding: 4px 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  pointer-events: none;
+  z-index: 15;
+  max-width: 40vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

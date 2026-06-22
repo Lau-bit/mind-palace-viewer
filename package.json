@@ -1,0 +1,20 @@
+{
+  "name": "mind-palace-viewer",
+  "version": "1.0.0",
+  "description": "3D mind palace image viewer — images arranged on the walls of a navigable data tower",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tauri dev",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.0.0",
+    "@tauri-apps/plugin-dialog": "^2.7.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0"
+  }
+}

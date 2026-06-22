@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mind Palace Viewer</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <canvas id="scene"></canvas>
+
+  <!-- Center crosshair + hover label -->
+  <div id="hover-label" class="hover-label" hidden></div>
+
+  <!-- Loading spinner: non-blocking (pointer-events:none), scene stays visible -->
+  <div id="loading-spinner" class="loading-spinner" hidden>
+    <div class="spinner"></div>
+    <span id="loading-text">Building palace…</span>
+    <button id="loading-cancel" class="cancel" title="Cancel build">Cancel</button>
+    <button id="loading-rebuild" class="cancel" title="Rebuild scene" hidden>Rebuild</button>
+  </div>
+
+  <!-- Empty / loading overlay -->
+  <div id="overlay" class="overlay">
+    <div class="overlay-card">
+      <h1>Mind Palace</h1>
+      <p id="overlay-msg">Open a folder of images, or a categorized root.</p>
+      <div class="overlay-actions">
+        <button id="overlay-folder" class="btn primary">Open folder…</button>
+        <button id="overlay-categorized" class="btn">Open categorized root…</button>
+      </div>
+      <div id="overlay-progress" class="progress" hidden>
+        <div id="overlay-bar" class="progress-bar"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Top-left toolbar -->
+  <div id="ui" class="ui">
+    <div class="toolbar">
+      <button id="btn-ui" class="icon-btn" title="Toggle UI (Shift+Q)" aria-label="Toggle UI">◐</button>
+      <button id="btn-folder" class="icon-btn" title="Open folder">📁</button>
+      <button id="btn-categorized" class="icon-btn" title="Open categorized root">🗂</button>
+      <button id="btn-settings" class="icon-btn" title="Settings">⚙</button>
+      <button id="btn-info" class="icon-btn" title="Info">ⓘ</button>
+      <span id="status" class="status"></span>
+    </div>
+  </div>
+
+  <!-- Top-right camera toolbar -->
+  <div id="ui-right" class="ui ui-right">
+    <div class="toolbar">
+      <button id="btn-camera" class="icon-btn" title="Camera views">🎥</button>
+    </div>
+  </div>
+
+  <!-- Floating button to bring UI back when fully hidden -->
+  <button id="btn-ui-restore" class="ui-restore icon-btn" title="Show UI (Shift+Q)" hidden>◐</button>
+
+  <!-- Camera views panel (top-right) -->
+  <div id="camera" class="panel panel-right" hidden>
+    <div class="panel-head">
+      <h2>Camera</h2>
+      <button class="icon-btn close" data-close="camera">✕</button>
+    </div>
+    <div class="panel-body">
+      <div class="section-title">Presets</div>
+      <button class="btn cam-btn" data-cam="center">Whole scene</button>
+      <button class="btn cam-btn" data-cam="ground">Ground, looking up</button>
+      <button class="btn cam-btn" data-cam="sky">Sky view</button>
+      <div class="section-title">Focus tower</div>
+      <div id="camera-towers" class="cam-towers"></div>
+    </div>
+  </div>
+
+  <!-- Settings panel -->
+  <div id="settings" class="panel" hidden>
+    <div class="panel-head">
+      <h2>Settings</h2>
+      <button class="icon-btn close" data-close="settings">✕</button>
+    </div>
+    <div class="panel-body">
+      <div id="category-section" hidden>
+        <div class="section-title">Categories</div>
+        <div id="category-list" class="cat-list"></div>
+      </div>
+      <div id="settings-body"><!-- built by ui.js --></div>
+    </div>
+    <div class="panel-foot">
+      <button id="settings-rebuild" class="btn primary">Rebuild palace</button>
+      <button id="settings-rescan" class="btn">Rescan folder</button>
+    </div>
+  </div>
+
+  <!-- Info panel -->
+  <div id="info" class="panel" hidden>
+    <div class="panel-head">
+      <h2>Info &amp; Controls</h2>
+      <button class="icon-btn close" data-close="info">✕</button>
+    </div>
+    <div class="panel-body">
+      <dl class="controls-list">
+        <dt>Left&nbsp;drag</dt><dd>Orbit around the tower</dd>
+        <dt>Right&nbsp;drag (hold)</dt><dd>Pan up &amp; down through floors</dd>
+        <dt>Scroll&nbsp;wheel</dt><dd>Move in / out — through the walls into the core</dd>
+        <dt>Double&nbsp;click</dt><dd>Fly to an image</dd>
+        <dt>Esc</dt><dd>Pull back out to the orbit</dd>
+        <dt>Shift&nbsp;+&nbsp;Q</dt><dd>Toggle all UI</dd>
+        <dt>F</dt><dd>Frame the whole tower</dd>
+      </dl>
+      <div id="info-stats" class="stats"></div>
+      <p class="muted">Images are arranged on the walls of a multi-floor data tower. The
+        selected folder is remembered until you change it.</p>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
