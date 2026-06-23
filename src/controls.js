@@ -118,7 +118,11 @@ export class TowerControls {
   setView({ target, radius, theta, phi }) {
     if (target) this.targetGoal.copy(target);
     if (radius != null) this.radiusGoal = clamp(radius, this.minRadius, this.maxRadius);
-    if (theta != null) this.thetaGoal = theta;
+    // Pick the equivalent azimuth nearest the *current* theta so the camera
+    // takes the shortest path instead of unwinding several revolutions (theta
+    // accumulates unbounded from orbit drags, while presets give angles in
+    // [-π, π]).
+    if (theta != null) this.thetaGoal = nearestAngle(this.theta, theta);
     if (phi != null) this.phiGoal = clamp(phi, this.minPhi, this.maxPhi);
     this.changed = true;
   }
@@ -169,4 +173,14 @@ export class TowerControls {
 
 function clamp(v, lo, hi) {
   return Math.min(hi, Math.max(lo, v));
+}
+
+// Return the angle equivalent to `goal` (mod 2π) that is closest to `current`,
+// so a damped lerp from `current` rotates at most half a turn.
+function nearestAngle(current, goal) {
+  const twoPi = Math.PI * 2;
+  let delta = (goal - current) % twoPi;
+  if (delta > Math.PI) delta -= twoPi;
+  else if (delta < -Math.PI) delta += twoPi;
+  return current + delta;
 }

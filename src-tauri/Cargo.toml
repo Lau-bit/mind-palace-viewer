@@ -2,6 +2,7 @@
 name = "mind-palace-viewer"
 version = "1.0.0"
 description = "3D mind palace image viewer"
+authors = ["slaur"]
 edition = "2021"
 
 [lib]

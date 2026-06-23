@@ -99,6 +99,13 @@ html, body {
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #04101f; font-weight: 600; }
 .btn.primary:hover { background: #6bb8ff; }
 
+/* Disabled actions (e.g. while a scan is running) read as inert and ignore clicks. */
+.btn:disabled, .icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
 /* Build button highlights when there are unbuilt structural changes. */
 .btn.build-btn.pending {
   box-shadow: 0 0 0 2px var(--accent), 0 0 16px rgba(79, 168, 255, 0.6);
@@ -132,6 +139,32 @@ html, body {
 .ui-restore { position: fixed; top: 14px; left: 14px; z-index: 21; }
 
 .ui-right { left: auto; right: 14px; }
+
+/* Bottom-left corner indicators — minimalist "blobs of light" (no ring). */
+.ui-bottomleft { top: auto; bottom: 14px; left: 14px; display: flex; gap: 12px; align-items: center; }
+.corner-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+.corner-toggle .dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: background 0.15s, box-shadow 0.15s;
+}
+/* Only the clickable toggle brightens on hover. */
+.corner-toggle:not(.indicator):hover .dot { background: var(--text); }
+/* Zoom-to-image toggle: lit accent blue. */
+.corner-toggle.on .dot { background: var(--accent); box-shadow: 0 0 9px var(--accent); }
+/* Image-lock indicator: non-interactive, lit a distinct amber when locked. */
+.corner-toggle.indicator { cursor: default; }
+.corner-toggle.indicator.on .dot { background: #ffc861; box-shadow: 0 0 9px #ffc861; }
 
 /* ---------- Panels ---------- */
 .panel {
@@ -201,6 +234,10 @@ html, body {
 
 .section-title { font-size: 11px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--muted); margin: 4px 0 12px; border-bottom: 1px solid var(--panel-border); padding-bottom: 6px; }
 
+/* "Open last …" shortcuts at the top of the settings panel */
+.settings-last { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+.settings-last .btn { width: 100%; text-align: left; }
+
 /* Category include checkboxes */
 .cat-list { display: flex; flex-direction: column; gap: 8px; }
 .cat-row { display: flex; align-items: center; gap: 9px; cursor: pointer; font-size: 13px; }
@@ -255,6 +292,36 @@ html, body {
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 .loading-spinner.canceled .spinner { display: none; } /* no spin once canceled */
+/* Progress bar sitting inline inside the pill (vs. the full-width overlay one). */
+.loading-spinner .progress.inline { margin-top: 0; width: 120px; flex: 0 0 120px; }
+
+/* ---------- Right-click context menu ---------- */
+.context-menu {
+  position: fixed;
+  z-index: 40;
+  min-width: 150px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(12px);
+}
+.context-menu button {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  padding: 8px 12px;
+  border-radius: 7px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.context-menu button:hover { background: var(--accent-dim); }
 
 /* ---------- Hover label ---------- */
 .hover-label {

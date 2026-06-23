@@ -18,9 +18,10 @@ export class Palace {
     this.root = new THREE.Group();
     scene.add(this.root);
 
-    this.structure = new THREE.Group();
-    this.imageGroup = new THREE.Group();
-    this.root.add(this.structure, this.imageGroup);
+    // One pivot group per tower, positioned at the tower's origin so it can be
+    // spun about its own vertical axis (used by the "rotate tower to browse" mode).
+    // Each holds that tower's structure + image panels in local coordinates.
+    this.towerGroups = [];
 
     this.panels = [];
     this.imageMeshes = [];
@@ -61,14 +62,15 @@ export class Palace {
   }
 
   dispose() {
+    // Textures are panel-owned; the traversal below frees the rest (geometries
+    // and per-panel/structure materials), skipping the shared resources.
     for (const p of this.panels) {
       if (p.texture) p.texture.dispose();
-      // Loaded panels own a unique material; placeholder material is shared.
-      if (p.mesh.material !== this._placeholderMat) p.mesh.material.dispose();
     }
-    this._disposeGroup(this.structure);
-    this.structure.clear();
-    this.imageGroup.clear();
+    this._disposeGroup(this.root);
+    this.root.clear();
+    this.towerGroups = [];
+    this.towerInfos = [];
     this.panels = [];
     this.imageMeshes = [];
     this.loadedQueue = [];
@@ -77,10 +79,12 @@ export class Palace {
 
   _disposeGroup(group) {
     group.traverse((o) => {
-      if (o.geometry) o.geometry.dispose();
-      if (o.material && o.material !== this._frameMat) {
-        if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
-        else o.material.dispose();
+      if (o.geometry && o.geometry !== this._unitPlane) o.geometry.dispose();
+      if (o.material) {
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of mats) {
+          if (m !== this._frameMat && m !== this._placeholderMat) m.dispose();
+        }
       }
     });
   }
@@ -124,7 +128,8 @@ export class Palace {
     const offsets = this._towerOffsets(towerCount, cfg.arrangement, radius, cfg.towerDistance);
 
     this.bounds.makeEmpty();
-    this.towerInfos = []; // {x, z, baseY, topY} per built tower, for camera focus
+    this.towerGroups = [];
+    this.towerInfos = []; // {x, z, baseY, topY, group, angle, angleGoal} per tower
     let maxFloors = 1;
     let used = 0;
     let towersBuilt = 0;
@@ -138,11 +143,18 @@ export class Palace {
       used += towerImages.length;
       towersBuilt++;
 
-      this._buildStructure(cfg, segments, radius, floorHeight, numFloors, baseY, origin);
-      this._placeTowerImages(towerImages, { segments, radius, floorHeight, faces, facesPerCell, baseY, cellW, cellH, origin, towerIndex: t });
+      // Pivot at the tower origin; structure + panels are added in local coords
+      // so rotating this group spins the whole tower in place.
+      const towerGroup = new THREE.Group();
+      towerGroup.position.set(origin.x, 0, origin.z);
+      this.root.add(towerGroup);
+      this.towerGroups.push(towerGroup);
+
+      this._buildStructure(cfg, segments, radius, floorHeight, numFloors, baseY, towerGroup);
+      this._placeTowerImages(towerImages, { segments, radius, floorHeight, faces, facesPerCell, baseY, cellW, cellH, origin, towerIndex: t, parent: towerGroup });
 
       const topY = baseY + numFloors * floorHeight;
-      this.towerInfos.push({ x: origin.x, z: origin.z, baseY, topY });
+      this.towerInfos.push({ x: origin.x, z: origin.z, baseY, topY, group: towerGroup, angle: 0, angleGoal: 0 });
       this.bounds.expandByPoint(new THREE.Vector3(origin.x - radius * 1.4, baseY - 2, origin.z - radius * 1.4));
       this.bounds.expandByPoint(new THREE.Vector3(origin.x + radius * 1.4, topY + 2, origin.z + radius * 1.4));
     }
@@ -153,6 +165,9 @@ export class Palace {
       minY: baseY + floorHeight * 0.5,
       maxY: topY - floorHeight * 0.3,
       topY, radius,
+      // True when only outer faces carry images — the configuration the
+      // rotate-tower browsing mode is designed for.
+      outsideOnly: faces.length === 1 && faces[0] === 'out',
     };
   }
 
@@ -185,13 +200,22 @@ export class Palace {
   }
 
   _placeTowerImages(images, p) {
-    const { segments, radius, floorHeight, faces, facesPerCell, baseY, cellW, cellH, origin, towerIndex } = p;
+    const { segments, radius, floorHeight, faces, facesPerCell, baseY, cellW, cellH, origin, towerIndex, parent } = p;
+    // Fill order keeps consecutive images side by side: a floor's whole outer
+    // ring first (segment by segment around), then its whole inner ring, then up
+    // to the next floor — rather than pairing the two faces of one segment.
+    const perFloor = segments * facesPerCell;
     for (let i = 0; i < images.length; i++) {
       const img = images[i];
-      const cellIndex = Math.floor(i / facesPerCell);
-      const face = faces[i % facesPerCell];
-      const floor = Math.floor(cellIndex / segments);
-      const col = cellIndex % segments;
+      const slot = i % perFloor;
+      const floor = Math.floor(i / perFloor);
+      const face = faces[Math.floor(slot / segments)];
+      const rawCol = slot % segments;
+      // The inner ring is viewed from the opposite side, so its angular order
+      // appears mirrored. Lay it out in reversed column order so that advancing
+      // to the next image (right arrow) always moves visually rightward — matching
+      // the outer ring — instead of "press right to go left".
+      const col = face === 'in' ? (segments - 1 - rawCol) : rawCol;
 
       const angle = (col / segments) * Math.PI * 2;
       const nx = Math.sin(angle);
@@ -202,13 +226,19 @@ export class Palace {
         ? new THREE.Vector3(nx, 0, nz)
         : new THREE.Vector3(-nx, 0, -nz);
       const y = baseY + floor * floorHeight + floorHeight * 0.5;
-      const px = nx * radius + origin.x;
-      const pz = nz * radius + origin.z;
+      // Position is local to the tower pivot (origin = 0,0). lookAt targets must
+      // be in the SAME local space: the group isn't parented yet when lookAt runs,
+      // so its eye is the local position — mixing in world targets would skew the
+      // facing on any tower not at the origin (multi-tower layouts).
+      const lpx = nx * radius;
+      const lpz = nz * radius;
 
       const group = new THREE.Group();
-      group.position.set(px, y, pz);
-      if (face === 'out') group.lookAt(px + nx, y, pz + nz);
-      else group.lookAt(origin.x, y, origin.z); // face this tower's own centre
+      group.position.set(lpx, y, lpz);
+      if (face === 'out') group.lookAt(lpx + nx, y, lpz + nz);
+      else group.lookAt(0, y, 0); // face this tower's own centre
+      const px = lpx + origin.x;
+      const pz = lpz + origin.z;
 
       const mesh = new THREE.Mesh(this._unitPlane, this._placeholderMat);
       mesh.position.z = 0.15; // clear gap in front of the frame to avoid z-fighting
@@ -229,7 +259,7 @@ export class Palace {
 
       group.matrixAutoUpdate = false;
       group.updateMatrix();
-      this.imageGroup.add(group);
+      parent.add(group);
       this.imageMeshes.push(mesh);
       this.panels.push({
         group, mesh, frame,
@@ -247,9 +277,10 @@ export class Palace {
     }
   }
 
-  _buildStructure(cfg, segments, radius, floorHeight, numFloors, baseY, origin) {
+  _buildStructure(cfg, segments, radius, floorHeight, numFloors, baseY, parent) {
     this._showFrames = cfg.showFrames; // read by _placeTowerImages
-    const ox = origin.x, oz = origin.z;
+    // Built in the tower pivot's local space, so its centre is at (0, *, 0).
+    const ox = 0, oz = 0;
     const accent = new THREE.Color(this._accentColor);
     const coreH = numFloors * floorHeight + floorHeight;
 
@@ -260,7 +291,7 @@ export class Palace {
         new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.7 })
       );
       beam.position.set(ox, baseY + coreH / 2 - floorHeight * 0.5, oz);
-      this.structure.add(beam);
+      parent.add(beam);
     }
 
     if (cfg.showFloors) {
@@ -277,12 +308,12 @@ export class Palace {
         );
         slab.rotation.y = Math.PI / segments; // align flats with wall segments
         slab.position.set(ox, y, oz);
-        this.structure.add(slab);
+        parent.add(slab);
 
         const rim = new THREE.Mesh(new THREE.TorusGeometry(radius * 1.02, 0.04, 6, segments * 3), rimMat);
         rim.rotation.x = Math.PI / 2;
         rim.position.set(ox, y, oz);
-        this.structure.add(rim);
+        parent.add(rim);
       }
     }
 
@@ -297,7 +328,7 @@ export class Palace {
       const pz = Math.cos(angle) * radius * 1.04 + oz;
       const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.22, totalH, 0.22), pillarMat);
       pillar.position.set(px, baseY + totalH / 2, pz);
-      this.structure.add(pillar);
+      parent.add(pillar);
     }
   }
 
@@ -320,15 +351,32 @@ export class Palace {
     // distance + budget — NOT frustum — so an image that merely scrolls off
     // screen (e.g. while rotating) stays loaded and doesn't churn. `inRange`
     // panels are the candidates to keep textured.
+    // Per-tower rotation (browse mode) moves panels in world space, so cull/stream
+    // against the rotated position, not the at-rest `center`. Precompute each
+    // tower's rotation; most are 0 (identity).
+    const tinfo = this.towerInfos;
+    const cosA = [], sinA = [];
+    for (let t = 0; t < tinfo.length; t++) {
+      cosA[t] = Math.cos(tinfo[t].angle || 0);
+      sinA[t] = Math.sin(tinfo[t].angle || 0);
+    }
+
     const sphere = this._cullSphere;
     const inRange = this._visible;
     inRange.length = 0;
     for (const p of this.panels) {
-      const distSq = p.center.distanceToSquared(camPos);
+      const ti = tinfo[p.towerIndex];
+      const dx = p.center.x - ti.x, dz = p.center.z - ti.z;
+      const ca = cosA[p.towerIndex], sa = sinA[p.towerIndex];
+      const wx = ti.x + dx * ca + dz * sa;
+      const wy = p.center.y;
+      const wz = ti.z - dx * sa + dz * ca;
+      const ddx = wx - camPos.x, ddy = wy - camPos.y, ddz = wz - camPos.z;
+      const distSq = ddx * ddx + ddy * ddy + ddz * ddz;
       p._distSq = distSq;
       p._desired = false;
       const within = distSq <= maxDistSq;
-      sphere.center.copy(p.center);
+      sphere.center.set(wx, wy, wz);
       sphere.radius = p.boundRadius;
       const renderVisible = within && this._frustum.intersectsSphere(sphere);
       if (p.group.visible !== renderVisible) p.group.visible = renderVisible;
@@ -423,6 +471,42 @@ export class Palace {
 
   raycastTargets() {
     return this.imageMeshes;
+  }
+
+  // Set a tower's target Y-rotation (radians), choosing the equivalent angle
+  // nearest the current one so it spins the short way rather than unwinding.
+  setTowerAngle(index, goal) {
+    const ti = this.towerInfos[index];
+    if (!ti) return;
+    const twoPi = Math.PI * 2;
+    let delta = (goal - ti.angle) % twoPi;
+    if (delta > Math.PI) delta -= twoPi;
+    else if (delta < -Math.PI) delta += twoPi;
+    ti.angleGoal = ti.angle + delta;
+  }
+
+  // Animate all towers back to their un-rotated orientation (on leaving browse).
+  resetTowerAngles() {
+    for (let i = 0; i < this.towerInfos.length; i++) this.setTowerAngle(i, 0);
+  }
+
+  // Damp each tower toward its goal rotation. Returns true while any is moving.
+  updateTowers() {
+    let moving = false;
+    const d = 0.18;
+    for (const ti of this.towerInfos) {
+      if (!ti.group) continue;
+      const diff = ti.angleGoal - ti.angle;
+      if (diff === 0) continue; // settled — leave the transform untouched
+      if (Math.abs(diff) > 1e-4) {
+        ti.angle += diff * d;
+        moving = true;
+      } else {
+        ti.angle = ti.angleGoal; // snap the last sliver
+      }
+      ti.group.rotation.y = ti.angle;
+    }
+    return moving;
   }
 
   setAccent(hex) { this._accentColor = hex; }

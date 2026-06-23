@@ -12,12 +12,27 @@
   <!-- Center crosshair + hover label -->
   <div id="hover-label" class="hover-label" hidden></div>
 
+  <!-- Right-click context menu for the opened (zoomed) image -->
+  <div id="image-menu" class="context-menu" hidden>
+    <button data-action="copy">Copy image</button>
+    <button data-action="reveal">Show in folder</button>
+  </div>
+
   <!-- Loading spinner: non-blocking (pointer-events:none), scene stays visible -->
   <div id="loading-spinner" class="loading-spinner" hidden>
     <div class="spinner"></div>
     <span id="loading-text">Building palace…</span>
     <button id="loading-cancel" class="cancel" title="Cancel build">Cancel</button>
     <button id="loading-rebuild" class="cancel" title="Rebuild scene" hidden>Rebuild</button>
+  </div>
+
+  <!-- Scan progress pill: non-blocking so the scene/UI stay navigable while a
+       (possibly slow) folder scan runs. The bar is approximate during discovery. -->
+  <div id="scan-spinner" class="loading-spinner" hidden>
+    <div class="spinner"></div>
+    <span id="scan-text">Scanning…</span>
+    <div class="progress inline"><div id="scan-bar" class="progress-bar"></div></div>
+    <button id="scan-cancel" class="cancel" title="Cancel scan">Cancel</button>
   </div>
 
   <!-- Empty / loading overlay -->
@@ -28,6 +43,8 @@
       <div class="overlay-actions">
         <button id="overlay-folder" class="btn primary">Open folder…</button>
         <button id="overlay-categorized" class="btn">Open categorized root…</button>
+        <button id="overlay-last-folder" class="btn" hidden>Open last folder</button>
+        <button id="overlay-last-categorized" class="btn" hidden>Open last categorized root</button>
       </div>
       <div id="overlay-progress" class="progress" hidden>
         <div id="overlay-bar" class="progress-bar"></div>
@@ -57,6 +74,18 @@
   <!-- Floating button to bring UI back when fully hidden -->
   <button id="btn-ui-restore" class="ui-restore icon-btn" title="Show UI (Shift+Q)" hidden>◐</button>
 
+  <!-- Bottom-left corner indicators (hide with the rest of the UI) -->
+  <div id="ui-bottomleft" class="ui ui-bottomleft">
+    <button id="btn-zoom-toggle" class="corner-toggle" aria-pressed="false"
+      title="Zoom to image on change — when ON, clicking another image while focused zooms to fit it; when OFF, it recenters at the current zoom.">
+      <span class="dot"></span>
+    </button>
+    <span id="lock-indicator" class="corner-toggle indicator"
+      title="Image lock — lit while focused on an image (Esc to release).">
+      <span class="dot"></span>
+    </span>
+  </div>
+
   <!-- Camera views panel (top-right) -->
   <div id="camera" class="panel panel-right" hidden>
     <div class="panel-head">
@@ -80,11 +109,28 @@
       <button class="icon-btn close" data-close="settings">✕</button>
     </div>
     <div class="panel-body">
+      <div id="settings-last" class="settings-last" hidden>
+        <button id="settings-last-folder" class="btn" hidden>Open last folder</button>
+        <button id="settings-last-categorized" class="btn" hidden>Open last categorized root</button>
+      </div>
       <div id="category-section" hidden>
         <div class="section-title">Categories</div>
         <div id="category-list" class="cat-list"></div>
       </div>
       <div id="settings-body"><!-- built by ui.js --></div>
+      <div class="section-title">Hotkeys</div>
+      <dl class="controls-list">
+        <dt>Left&nbsp;drag</dt><dd>Orbit around the tower</dd>
+        <dt>Right&nbsp;drag</dt><dd>Pan up &amp; down through floors</dd>
+        <dt>Scroll&nbsp;wheel</dt><dd>Zoom in / out (through the walls)</dd>
+        <dt>Click</dt><dd>Focus a tower, then open an image</dd>
+        <dt>Right&nbsp;click</dt><dd>Opened image: copy / show in folder</dd>
+        <dt>← / →</dt><dd>Opened image: previous / next</dd>
+        <dt>X / C</dt><dd>Opened image: reset zoom &amp; pan</dd>
+        <dt>Esc</dt><dd>Close the image, else frame the scene</dd>
+        <dt>F</dt><dd>Frame the whole scene</dd>
+        <dt>Shift&nbsp;+&nbsp;Q</dt><dd>Toggle all UI</dd>
+      </dl>
     </div>
     <div class="panel-foot">
       <button id="settings-rebuild" class="btn primary">Rebuild palace</button>

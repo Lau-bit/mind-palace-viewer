@@ -5,9 +5,17 @@ use std::{
     hash::{Hash, Hasher},
     io::Read as IoRead,
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Instant, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
+
+// Set by the `cancel_scan` command; polled by the scan loops so a slow scan can
+// be aborted from the UI. `list_images` clears it when a new scan starts.
+static SCAN_CANCEL: AtomicBool = AtomicBool::new(false);
+
+// How often (at most) the scan emits a progress event, in milliseconds.
+const SCAN_PROGRESS_INTERVAL_MS: u128 = 80;
 
 // image-categorizer-tauri writes this sidecar in the root of a categorized
 // folder. It maps a content hash of each image to a category. The hash MUST
@@ -120,13 +128,39 @@ struct ScanResult {
     has_uncategorized: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScanProgress {
+    // "scanning" while walking the tree (total unknown), "categorizing" while
+    // hashing files against the sidecar (total known).
+    phase: String,
+    found: usize,
+    done: usize,
+    total: usize,
+}
+
+// Throttled progress emit + cancel poll, shared by both scan phases. Returns
+// true if the scan should keep going, false if cancellation was requested.
+fn pump(app: &AppHandle, last: &mut Instant, progress: ScanProgress) -> bool {
+    if last.elapsed().as_millis() >= SCAN_PROGRESS_INTERVAL_MS {
+        *last = Instant::now();
+        let _ = app.emit("scan-progress", progress);
+        if SCAN_CANCEL.load(Ordering::Relaxed) {
+            return false;
+        }
+    }
+    true
+}
+
 fn collect_images(
     root: &Path,
     dir: &Path,
     depth: usize,
     out: &mut Vec<ImageInfo>,
+    app: &AppHandle,
+    last: &mut Instant,
 ) {
-    if out.len() >= MAX_IMAGES {
+    if out.len() >= MAX_IMAGES || SCAN_CANCEL.load(Ordering::Relaxed) {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -173,10 +207,20 @@ fn collect_images(
             modified_ms,
             category: None,
         });
+        if !pump(
+            app,
+            last,
+            ScanProgress { phase: "scanning".into(), found: out.len(), done: 0, total: 0 },
+        ) {
+            return;
+        }
     }
     subdirs.sort();
     for sub in subdirs {
-        collect_images(root, &sub, depth + 1, out);
+        if SCAN_CANCEL.load(Ordering::Relaxed) {
+            return;
+        }
+        collect_images(root, &sub, depth + 1, out, app, last);
     }
 }
 
@@ -184,15 +228,34 @@ fn collect_images(
 // .image-categorizer.json sidecar at `folder` (the categorizer's root) and tag
 // each image with its category; in folder mode we skip the sidecar (and the
 // per-file hashing) entirely.
+// The string returned when the user cancels a scan; the frontend treats this
+// specially (quiet revert) instead of showing it as an error.
+const SCAN_CANCELED: &str = "__scan_canceled__";
+
 #[tauri::command]
-async fn list_images(folder: String, categorized: bool) -> Result<ScanResult, String> {
+fn cancel_scan() {
+    SCAN_CANCEL.store(true, Ordering::Relaxed);
+}
+
+#[tauri::command]
+async fn list_images(
+    app: AppHandle,
+    folder: String,
+    categorized: bool,
+) -> Result<ScanResult, String> {
+    // Clear any leftover request before starting this scan.
+    SCAN_CANCEL.store(false, Ordering::Relaxed);
     tauri::async_runtime::spawn_blocking(move || {
         let root = PathBuf::from(&folder);
         if !root.is_dir() {
             return Err(format!("Not a folder: {folder}"));
         }
         let mut images = Vec::new();
-        collect_images(&root, &root, 0, &mut images);
+        let mut last = Instant::now();
+        collect_images(&root, &root, 0, &mut images, &app, &mut last);
+        if SCAN_CANCEL.load(Ordering::Relaxed) {
+            return Err(SCAN_CANCELED.to_string());
+        }
 
         // Apply categorizer categories only in categorized mode, and only if the
         // chosen root actually has a sidecar.
@@ -211,7 +274,9 @@ async fn list_images(folder: String, categorized: bool) -> Result<ScanResult, St
         if let Some(sidecar) = sidecar {
             categorized_ok = true;
             let mut present: BTreeSet<String> = BTreeSet::new();
-            for img in images.iter_mut() {
+            let total = images.len();
+            let mut last = Instant::now();
+            for (i, img) in images.iter_mut().enumerate() {
                 let path = Path::new(&img.path);
                 let category = fs::metadata(path)
                     .ok()
@@ -224,6 +289,13 @@ async fn list_images(folder: String, categorized: bool) -> Result<ScanResult, St
                         img.category = Some(cat);
                     }
                     None => has_uncategorized = true,
+                }
+                if !pump(
+                    &app,
+                    &mut last,
+                    ScanProgress { phase: "categorizing".into(), found: total, done: i + 1, total },
+                ) {
+                    return Err(SCAN_CANCELED.to_string());
                 }
             }
             // Preserve the sidecar's category order, then any extras alphabetically.
@@ -244,6 +316,48 @@ async fn list_images(folder: String, categorized: bool) -> Result<ScanResult, St
     })
     .await
     .map_err(|e| format!("Scan failed: {e}"))?
+}
+
+// Reveal a file in the OS file manager with the file itself selected. On
+// Windows `explorer /select,<path>` highlights the file; explorer exits with a
+// non-zero status even on success, so we only fail if it can't be spawned.
+#[tauri::command]
+fn show_in_folder(path: String) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    if !target.exists() {
+        return Err(format!("File not found: {path}"));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // explorer wants `/select,"<path>"` with only the path quoted. Command's
+        // normal arg quoting would wrap the whole `/select,<path>` token in one
+        // pair of quotes, which explorer can't parse — it then silently falls
+        // back to opening a default folder (e.g. Documents). raw_arg appends the
+        // exact, unescaped command line we need instead.
+        let arg = format!("/select,\"{}\"", path.replace('/', "\\"));
+        std::process::Command::new("explorer")
+            .raw_arg(arg)
+            .spawn()
+            .map_err(|e| format!("Failed to open file manager: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-R", &path])
+            .spawn()
+            .map_err(|e| format!("Failed to open file manager: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        // No universal "select file" on Linux; open the containing folder.
+        let dir = target.parent().unwrap_or(&target).to_string_lossy().to_string();
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("Failed to open file manager: {e}"))?;
+    }
+    Ok(())
 }
 
 fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -288,6 +402,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_images,
+            cancel_scan,
+            show_in_folder,
             load_settings,
             save_settings
         ])

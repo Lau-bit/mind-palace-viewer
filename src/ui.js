@@ -33,6 +33,9 @@ const FIELDS = [
   { key: 'sortOrder', label: 'Order images by', type: 'select', kind: 'struct',
     options: [['name', 'Name'], ['newest', 'Newest first'], ['oldest', 'Oldest first'], ['random', 'Random']] },
 
+  { section: 'Browsing' },
+  { key: 'rotateTower', label: 'Rotate tower to browse (outside-only)', type: 'toggle', kind: 'live' },
+
   { section: 'Appearance' },
   { key: 'showGrid', label: 'Data grid ground', type: 'toggle', kind: 'live' },
   { key: 'showCore', label: 'Glowing core beam', type: 'toggle', kind: 'struct' },
@@ -58,6 +61,7 @@ export class UI {
     this.els = {
       ui: document.getElementById('ui'),
       uiRight: document.getElementById('ui-right'),
+      bottomLeft: document.getElementById('ui-bottomleft'),
       restore: document.getElementById('btn-ui-restore'),
       settings: document.getElementById('settings'),
       info: document.getElementById('info'),
@@ -276,10 +280,17 @@ export class UI {
     if (this._buildBtn) this._buildBtn.classList.remove('pending');
   }
 
+  // Disable the in-form Build button while the app is busy (e.g. scanning), so
+  // structural changes can't kick off a rebuild mid-scan.
+  setBusy(busy) {
+    if (this._buildBtn) this._buildBtn.disabled = busy;
+  }
+
   toggleUI() {
     this.hidden = !this.hidden;
     this.els.ui.classList.toggle('hidden', this.hidden);
     this.els.uiRight.classList.toggle('hidden', this.hidden);
+    this.els.bottomLeft.classList.toggle('hidden', this.hidden);
     this.els.restore.hidden = !this.hidden;
     if (this.hidden) {
       // Remember which panels were open so we can reopen them on the way back.
