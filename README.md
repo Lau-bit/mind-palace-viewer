@@ -9,9 +9,10 @@ you can orbit, fly into, and explore.
 ## Features
 
 - **Two open modes**
-  - *Folder* — pick any folder; images are shown as-is.
-  - *Categorized root* — pick a folder categorized by [image-categorizer], read its
-    `.image-categorizer.json` sidecar, and filter by category with checkboxes.
+  - *Folder* — pick any folder; images are shown as-is, except that a folder inside a
+    categorized library leaves out images whose NSFW level is set to Hide.
+  - *Categorized root* — pick a folder categorized by [image-categorizer] and filter by
+    type with checkboxes, and by NSFW level, people, streamers and amount of text.
   - Plus an **empty / paused** startup mode that idles the renderer to save CPU/GPU.
 - **Navigable towers** — orbit (left-drag), pan up/down floors (right-drag), dolly in/out
   through the walls into the hollow core (wheel). Each wall segment is a two-way display
@@ -48,8 +49,11 @@ src/                 frontend (plain ESM, no bundler)
   palace.js            tower geometry + lazy texture streaming
   controls.js          custom orbit + vertical-pan camera controls
   ui.js                settings / info / camera panels
+  media-filter.js      what is shown or left out (same file in every viewer)
+  media-view-panel.js  the controls for it (same file in every viewer)
   api.js               Tauri bridge
-src-tauri/           Rust backend (folder scan, settings, categorizer sidecar)
+src-tauri/           Rust backend (folder scan, settings, categorizer sidecar);
+                       media_labels.rs reads the categorizer's label store
 ```
 
 ## Notes

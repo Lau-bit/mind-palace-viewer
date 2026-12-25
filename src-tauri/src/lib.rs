@@ -10,6 +10,10 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager};
 
+// Shared with the other viewers, which also set labels; this one only reads them.
+#[allow(dead_code)]
+mod media_labels;
+
 // Set by the `cancel_scan` command; polled by the scan loops so a slow scan can
 // be aborted from the UI. `list_images` clears it when a new scan starts.
 static SCAN_CANCEL: AtomicBool = AtomicBool::new(false);
@@ -112,8 +116,12 @@ struct ImageInfo {
     // Used to group images into floors/wings of the tower.
     rel_dir: String,
     modified_ms: u64,
-    // Category from the categorizer sidecar, if the folder is categorized.
+    // The type it is listed under (`media_labels::Labels::of`), if the folder is
+    // categorized. None = the categorizer has not sorted it at all.
     category: Option<String>,
+    // NSFW level, people, amount of text...; "not checked" outside a library.
+    #[serde(flatten)]
+    label: media_labels::Label,
 }
 
 #[derive(Debug, Serialize)]
@@ -122,10 +130,12 @@ struct ScanResult {
     images: Vec<ImageInfo>,
     // Categories present among the scanned images (sidecar order first).
     categories: Vec<String>,
-    // True when a categorizer sidecar was found and parsed.
+    // True in categorized mode when the folder is in a categorized library.
     categorized: bool,
     // True when at least one image has no category (offer an "Uncategorized" filter).
     has_uncategorized: bool,
+    // The categorizer's types once its new sorting is in use; empty before that.
+    types: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -206,6 +216,7 @@ fn collect_images(
             rel_dir,
             modified_ms,
             category: None,
+            label: media_labels::Label::default(),
         });
         if !pump(
             app,
@@ -224,10 +235,40 @@ fn collect_images(
     }
 }
 
-// `categorized` selects the mode: in categorized mode we read the
-// .image-categorizer.json sidecar at `folder` (the categorizer's root) and tag
-// each image with its category; in folder mode we skip the sidecar (and the
-// per-file hashing) entirely.
+// The categorized library a folder is in: the folder itself or one above it.
+fn library_of(folder: &Path) -> Option<PathBuf> {
+    folder
+        .ancestors()
+        .find(|dir| {
+            dir.join(CATEGORIZER_SIDECAR_FILE_NAME).is_file()
+                || dir.join(media_labels::DB_FILE_NAME).is_file()
+        })
+        .map(Path::to_path_buf)
+}
+
+// Empty if the library has none. One that cannot be read is an error: its images
+// would otherwise look like nobody had ever checked them.
+fn read_sidecar(root: &Path) -> Result<CategorizerSidecar, String> {
+    let path = root.join(CATEGORIZER_SIDECAR_FILE_NAME);
+    if !path.is_file() {
+        return Ok(CategorizerSidecar::default());
+    }
+    fs::read_to_string(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|raw| serde_json::from_str(&raw).map_err(|e| e.to_string()))
+        .map_err(|e| format!("The image categories cannot be read: {e}"))
+}
+
+// What an image is listed under. None = never sorted ("Uncategorized").
+fn listed_under(kind: String, sorted: bool, filed: bool) -> Option<String> {
+    (sorted || filed).then_some(kind)
+}
+
+// `categorized` selects the mode: in categorized mode each image is tagged with
+// its type and labels, from the library `folder` is the root or a part of. In
+// folder mode there are no types, but images of a categorized library still get
+// their labels, so the NSFW levels count there too; a folder outside any library
+// skips the per-file hashing entirely.
 // The string returned when the user cancels a scan; the frontend treats this
 // specially (quiet revert) instead of showing it as an error.
 const SCAN_CANCELED: &str = "__scan_canceled__";
@@ -257,38 +298,37 @@ async fn list_images(
             return Err(SCAN_CANCELED.to_string());
         }
 
-        // Apply categorizer categories only in categorized mode, and only if the
-        // chosen root actually has a sidecar.
-        let sidecar = if categorized {
-            fs::read_to_string(root.join(CATEGORIZER_SIDECAR_FILE_NAME))
-                .ok()
-                .and_then(|raw| serde_json::from_str::<CategorizerSidecar>(&raw).ok())
-        } else {
-            None
-        };
-
         let mut categories: Vec<String> = Vec::new();
+        let mut types: Vec<String> = Vec::new();
         let mut categorized_ok = false;
         let mut has_uncategorized = false;
 
-        if let Some(sidecar) = sidecar {
-            categorized_ok = true;
+        if let Some(library) = library_of(&root) {
+            let sidecar = read_sidecar(&library)?;
+            let labels = media_labels::load(&library)?;
+            categorized_ok = categorized;
             let mut present: BTreeSet<String> = BTreeSet::new();
             let total = images.len();
             let mut last = Instant::now();
             for (i, img) in images.iter_mut().enumerate() {
                 let path = Path::new(&img.path);
-                let category = fs::metadata(path)
+                let hash = fs::metadata(path)
                     .ok()
-                    .and_then(|meta| categorizer_hash_file(path, meta.len()))
-                    .and_then(|hash| sidecar.images.get(&hash))
-                    .and_then(|record| record.category.clone());
-                match category {
-                    Some(cat) => {
-                        present.insert(cat.clone());
-                        img.category = Some(cat);
+                    .and_then(|meta| categorizer_hash_file(path, meta.len()));
+                let filed = hash
+                    .as_ref()
+                    .and_then(|hash| sidecar.images.get(hash))
+                    .and_then(|record| record.category.as_deref());
+                let (kind, label) = labels.of(hash.as_deref(), filed);
+                img.label = label;
+                if categorized {
+                    img.category = listed_under(kind, labels.sorted(), filed.is_some());
+                    match &img.category {
+                        Some(kind) => {
+                            present.insert(kind.clone());
+                        }
+                        None => has_uncategorized = true,
                     }
-                    None => has_uncategorized = true,
                 }
                 if !pump(
                     &app,
@@ -298,13 +338,21 @@ async fn list_images(
                     return Err(SCAN_CANCELED.to_string());
                 }
             }
-            // Preserve the sidecar's category order, then any extras alphabetically.
-            for cat in &sidecar.categories {
-                if present.remove(cat) {
-                    categories.push(cat.clone());
+            // Keep the categorizer's order, then any extras alphabetically.
+            for cat in labels.list(&sidecar.categories) {
+                if present.remove(&cat) {
+                    categories.push(cat);
                 }
             }
-            categories.extend(present.into_iter());
+            // An older category that only named an NSFW level is no type to choose:
+            // the levels decide about those images.
+            if !labels.sorted() {
+                present.remove(media_labels::NO_TYPE);
+            }
+            categories.extend(present);
+            if categorized {
+                types = labels.types;
+            }
         }
 
         Ok(ScanResult {
@@ -312,6 +360,7 @@ async fn list_images(
             categories,
             categorized: categorized_ok,
             has_uncategorized,
+            types,
         })
     })
     .await
@@ -409,4 +458,32 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_images_nobody_sorted_are_uncategorized() {
+        assert_eq!(listed_under("Low Text".into(), false, true).as_deref(), Some("Low Text"));
+        assert_eq!(listed_under(media_labels::NO_TYPE.into(), false, false), None);
+        assert_eq!(
+            listed_under(media_labels::NO_TYPE.into(), true, false).as_deref(),
+            Some(media_labels::NO_TYPE)
+        );
+    }
+
+    #[test]
+    fn a_folder_inside_a_library_finds_it_and_a_broken_sidecar_is_an_error() {
+        let root = std::env::temp_dir().join(format!("mind-palace-library-{}", std::process::id()));
+        let inner = root.join("2026").join("12");
+        fs::create_dir_all(&inner).unwrap();
+        assert_eq!(library_of(&inner), None);
+        assert!(read_sidecar(&root).unwrap().images.is_empty());
+        fs::write(root.join(CATEGORIZER_SIDECAR_FILE_NAME), "{ broken").unwrap();
+        assert_eq!(library_of(&inner), Some(root.clone()));
+        assert!(read_sidecar(&root).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
 }

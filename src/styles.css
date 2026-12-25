@@ -243,6 +243,23 @@ html, body {
 .cat-row { display: flex; align-items: center; gap: 9px; cursor: pointer; font-size: 13px; }
 .cat-row input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
 
+/* What is shown: NSFW levels, people, text (built by media-view-panel.js) */
+#view-section { margin: 16px 0; }
+#view-note { margin: 0 0 12px; font-size: 12px; }
+.view-group { margin-bottom: 16px; }
+.view-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; font-size: 13px; }
+.view-row input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; flex: none; }
+.view-select {
+  width: 150px; flex: none; padding: 5px 8px; font-size: 13px; border-radius: 8px;
+  background: rgba(0, 0, 0, 0.3); border: 1px solid var(--panel-border); color: var(--text);
+}
+.view-select option { background: #0e121c; }
+.media-view-presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.view-preset { padding: 5px 10px; font-size: 12px; }
+.view-preset.active { border-color: var(--accent); background: var(--accent-dim); }
+.media-view-range { display: block; width: 100%; margin: 0 0 10px; accent-color: var(--accent); }
+.view-save { width: 100%; }
+
 /* ---------- Info ---------- */
 .controls-list { display: grid; grid-template-columns: auto 1fr; gap: 7px 16px; margin: 0 0 16px; }
 .controls-list dt { color: var(--accent); font-weight: 500; white-space: nowrap; }

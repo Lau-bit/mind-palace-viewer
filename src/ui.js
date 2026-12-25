@@ -70,6 +70,8 @@ export class UI {
       settingsBody: document.getElementById('settings-body'),
       categorySection: document.getElementById('category-section'),
       categoryList: document.getElementById('category-list'),
+      viewNote: document.getElementById('view-note'),
+      viewPanel: document.getElementById('view-panel'),
       status: document.getElementById('status'),
       infoStats: document.getElementById('info-stats'),
     };
@@ -77,7 +79,26 @@ export class UI {
 
     this._structTimer = null;
     this._buildForm();
+    // Shared with the other viewers. A picture on a wall cannot be blurred, so
+    // there is no "Blur" here and such images are left out.
+    this._viewPanel = globalThis.mediaViewPanel.create(this.els.viewPanel, {
+      canBlur: false,
+      classes: {
+        group: 'view-group', title: 'section-title', row: 'view-row', select: 'view-select',
+        preset: 'btn view-preset', button: 'btn view-save',
+      },
+      onChange: (changes) => { this.cb.onView(changes); this._setPending(); },
+      onSave: () => this.cb.onSaveView(),
+    });
     this._wire();
+  }
+
+  // `saved` = the view the app opens with. `categorized` = a categorized root is open.
+  syncView(view, saved, categorized) {
+    this._viewPanel.sync(view, saved);
+    this.els.viewNote.textContent = categorized
+      ? 'What is left out of the scene. Applies when you build it.'
+      : 'In a plain folder only the NSFW levels count, and images nobody has checked are shown. Applies when you build the scene.';
   }
 
   _wire() {

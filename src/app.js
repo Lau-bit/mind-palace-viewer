@@ -6,6 +6,9 @@ import { TowerControls } from './controls.js';
 import { Palace } from './palace.js';
 import { UI } from './ui.js';
 
+// Loaded before this module (index.html); the same file in every viewer.
+const { mediaFilter } = globalThis;
+
 const DEFAULTS = {
   // What to open on launch: 'empty' (no folder, scene paused), 'folder'
   // (reopen last folder, uncategorized), or 'categorized' (reopen last root).
@@ -26,6 +29,10 @@ const DEFAULTS = {
   sampleSize: 1000,
   sortOrder: 'name',
   excludedCategories: [],
+  // The view to open with (mediaFilter.normalize); null = its default, only Safe.
+  view: null,
+  // The excluded categories were carried over to the categorizer's new types.
+  typesTicked: false,
   // Browse outer-only towers by spinning the tower to bring each image to the
   // front (camera only moves up/down for floors), instead of orbiting the camera
   // around — less disorienting. Ignored when inner faces are also shown.
@@ -54,6 +61,7 @@ class App {
   constructor() {
     this.cfg = { ...DEFAULTS };
     this.allImages = [];
+    this.view = mediaFilter.normalize(null);
     this.categorized = false;
     this.categories = [];
     this.layout = null;
@@ -78,6 +86,8 @@ class App {
       onLive: (key) => this._applyLive(key),
       onSwitch: () => this._rebuild(),
       onCamera: (id) => this._onCamera(id),
+      onView: (changes) => { this.view = mediaFilter.change(this.view, changes); this._syncView(); },
+      onSaveView: () => { this.cfg.view = this.view; this._save(); this._syncView(); },
     });
 
     this._wireOverlayAndButtons();
@@ -324,6 +334,8 @@ class App {
     // Reflect loaded values in the freshly built form.
     this.ui.cfg = this.cfg;
     this.ui._buildForm();
+    this.view = mediaFilter.normalize(this.cfg.view);
+    this._syncView();
     this._applyStreaming();
     this.grid.visible = this.cfg.showGrid;
     this._updateLastButtons();
@@ -339,6 +351,29 @@ class App {
     } else {
       this._enterEmpty();
     }
+  }
+
+  _syncView() {
+    this.ui.syncView(this.view, this.cfg.view, this.categorized);
+  }
+
+  // The first time the categorizer's new types are there: untick the types that
+  // stand for what was unticked among the older categories.
+  _noteTypes(types) {
+    if (!types || !types.length || this.cfg.typesTicked) return;
+    const excluded = new Set(this.cfg.excludedCategories || []);
+    if (excluded.size) {
+      const older = ['Low Text', 'High Text', 'K-pop', 'Mosaic'];
+      const now = mediaFilter.carryOver(older.filter((name) => !excluded.has(name)), types);
+      const unsorted = excluded.has('__uncategorized__') ? 'Not sorted yet' : null;
+      this.cfg.excludedCategories = types.filter((name) => name === unsorted || !now.names.includes(name));
+      if (now.text) {
+        this.view = mediaFilter.change(this.view, { text: now.text });
+        this.cfg.view = mediaFilter.change(mediaFilter.normalize(this.cfg.view), { text: now.text });
+      }
+    }
+    this.cfg.typesTicked = true;
+    this._save();
   }
 
   async _save() {
@@ -358,6 +393,7 @@ class App {
     this.skyCircle.visible = false;
     this.allImages = [];
     this.categorized = false;
+    this._syncView();
     this.ui.setCategories(false, [], false);
     this.ui.setTowers(0);
     this.ui.setStatus('No folder open · paused');
@@ -432,12 +468,15 @@ class App {
       this.allImages = [];
       this.categorized = false;
       this.idle = true; // nothing to render
+      this._syncView();
       this.ui.setCategories(false, [], false);
       return;
     }
     this.allImages = images;
     this.categorized = categorized && !!result.categorized;
     this.categories = result.categories || [];
+    this._noteTypes(result.types);
+    this._syncView();
     this.ui.setCategories(this.categorized, this.categories, !!result.hasUncategorized);
     if (save) await this._save();
     this._rebuild();
@@ -454,14 +493,22 @@ class App {
     }
   }
 
+  // Whether the view allows an image. In a plain folder only a known NSFW level
+  // leaves one out. A picture on a wall cannot be blurred, so "blur" does too.
+  _allowed(image) {
+    if (this.categorized) return mediaFilter.decide(image, this.view) === 'show';
+    return mediaFilter.levelOf(image) === 'not checked' || mediaFilter.byLevel(image, this.view) === 'show';
+  }
+
   _selectImages() {
-    let imgs = this.allImages.slice();
+    let imgs = this.allImages.filter((image) => this._allowed(image));
 
     // Category filter (categorized folders only): drop unchecked categories.
     if (this.categorized && this.cfg.excludedCategories && this.cfg.excludedCategories.length) {
       const excluded = new Set(this.cfg.excludedCategories);
       imgs = imgs.filter((im) => !excluded.has(im.category || '__uncategorized__'));
     }
+    this.available = imgs.length;
 
     // Total holders available across all towers.
     const towers = Math.max(1, Math.min(8, this.cfg.towerCount | 0 || 1));
@@ -516,7 +563,7 @@ class App {
       this.palace.dispose();
       this.layout = null;
       this.ui.clearPending();
-      this.ui.setStatus('No images in the selected categories');
+      this.ui.setStatus('No images match the categories and the view settings');
       return;
     }
     this.layout = this.palace.build(images, this.cfg);
@@ -986,7 +1033,7 @@ class App {
   _updateStats() {
     if (!this.layout) return;
     const folderName = this.cfg.folder ? this.cfg.folder.replace(/\\/g, '/').split('/').pop() : '—';
-    const available = this.allImages.length;
+    const available = this.available;
     const sampled = this.cfg.sampleMode && available > this.layout.total;
     const imageLine = sampled
       ? `${this.layout.total} of ${available} (random sample)`
