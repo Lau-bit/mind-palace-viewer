@@ -136,6 +136,8 @@ struct ScanResult {
     has_uncategorized: bool,
     // The categorizer's types once its new sorting is in use; empty before that.
     types: Vec<String>,
+    // Names a type had before (`media_labels::Labels::came_from`).
+    came_from: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -300,12 +302,14 @@ async fn list_images(
 
         let mut categories: Vec<String> = Vec::new();
         let mut types: Vec<String> = Vec::new();
+        let mut came_from = HashMap::new();
         let mut categorized_ok = false;
         let mut has_uncategorized = false;
 
         if let Some(library) = library_of(&root) {
-            let sidecar = read_sidecar(&library)?;
             let labels = media_labels::load(&library)?;
+            // Sorted by type, the library does not need its older label file.
+            let sidecar = if labels.sorted() { CategorizerSidecar::default() } else { read_sidecar(&library)? };
             categorized_ok = categorized;
             let mut present: BTreeSet<String> = BTreeSet::new();
             let total = images.len();
@@ -352,6 +356,7 @@ async fn list_images(
             categories.extend(present);
             if categorized {
                 types = labels.types;
+                came_from = labels.came_from;
             }
         }
 
@@ -361,6 +366,7 @@ async fn list_images(
             categorized: categorized_ok,
             has_uncategorized,
             types,
+            came_from,
         })
     })
     .await

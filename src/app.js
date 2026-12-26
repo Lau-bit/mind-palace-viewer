@@ -33,6 +33,8 @@ const DEFAULTS = {
   view: null,
   // The excluded categories were carried over to the categorizer's new types.
   typesTicked: false,
+  // The list of types as last seen, to tell a renamed one from a new one.
+  typesKnown: [],
   // Browse outer-only towers by spinning the tower to bring each image to the
   // front (camera only moves up/down for floors), instead of orbiting the camera
   // around — less disorienting. Ignored when inner faces are also shown.
@@ -359,9 +361,20 @@ class App {
 
   // The first time the categorizer's new types are there: untick the types that
   // stand for what was unticked among the older categories.
-  _noteTypes(types) {
-    if (!types || !types.length || this.cfg.typesTicked) return;
+  // Afterwards the ticks follow the list when types are renamed, merged or split.
+  _noteTypes(types, cameFrom) {
+    const known = this.cfg.typesKnown || [];
+    if (!types || !types.length || known.join('\n') === types.join('\n')) return;
+    this.cfg.typesKnown = types;
     const excluded = new Set(this.cfg.excludedCategories || []);
+    if (this.cfg.typesTicked) {
+      if (known.length) {
+        const ticked = mediaFilter.followTypes(known.filter((name) => !excluded.has(name)), known, types, cameFrom);
+        this.cfg.excludedCategories = types.filter((name) => !ticked.includes(name));
+      }
+      this._save();
+      return;
+    }
     if (excluded.size) {
       const older = ['Low Text', 'High Text', 'K-pop', 'Mosaic'];
       const now = mediaFilter.carryOver(older.filter((name) => !excluded.has(name)), types);
@@ -475,7 +488,7 @@ class App {
     this.allImages = images;
     this.categorized = categorized && !!result.categorized;
     this.categories = result.categories || [];
-    this._noteTypes(result.types);
+    this._noteTypes(result.types, result.cameFrom);
     this._syncView();
     this.ui.setCategories(this.categorized, this.categories, !!result.hasUncategorized);
     if (save) await this._save();
