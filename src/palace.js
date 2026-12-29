@@ -12,7 +12,7 @@ const FRAME_COLOR = 0x1b2741;
 // orbiting) and another on its inner face (seen from the open central void),
 // back-to-back at the same radius. The void is hollow (no pillar), so you can
 // zoom inside and see across to the far inner panels. Textures stream lazily and
-// panels are frustum/distance culled so libraries up to 10000 images stay smooth.
+// panels are frustum/distance culled so scenes of up to 10000 images stay smooth.
 export class Palace {
   constructor(scene) {
     this.scene = scene;

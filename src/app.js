@@ -58,6 +58,10 @@ const DEFAULTS = {
 };
 
 const BG_COLOR = 0x000000;
+// The most images one scene is built with. They are chosen from the whole folder.
+const MAX_SHOWN = 10000;
+// Numbers in names count as numbers. Far faster than localeCompare on a long list.
+const byName = new Intl.Collator(undefined, { numeric: true }).compare;
 
 class App {
   constructor() {
@@ -578,7 +582,7 @@ class App {
 
     // Total holders available across all towers.
     const towers = Math.max(1, Math.min(8, this.cfg.towerCount | 0 || 1));
-    const capacity = towers * Math.max(1, this.cfg.imagesPerTower | 0 || 1);
+    const capacity = Math.min(MAX_SHOWN, towers * Math.max(1, this.cfg.imagesPerTower | 0 || 1));
 
     // Random-sample mode (default): pick up to min(sampleSize, capacity) images
     // at random. Partial Fisher-Yates grabs an unbiased sample without shuffling
@@ -605,7 +609,7 @@ class App {
         break;
       case 'name':
       default:
-        imgs.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+        imgs.sort((a, b) => byName(a.name, b.name));
     }
 
     // Never build more holders than the towers can show.
@@ -1141,7 +1145,7 @@ class App {
     const folderName = folderLabel(this.openPath) || '—';
     const available = this.available;
     const imageLine = available > this.layout.total
-      ? `${this.layout.total} of ${available} (${this.cfg.sampleMode ? 'random sample' : 'the towers are full'})`
+      ? `${this.layout.total} of ${available} (${this.cfg.sampleMode ? 'random sample' : this.layout.total >= MAX_SHOWN ? 'the most a scene can hold' : 'the towers are full'})`
       : `${this.layout.total}`;
     const truncated = this.truncated
       ? `Only the first <b>${this.allImages.length}</b> images of the folder were read.<br>`
