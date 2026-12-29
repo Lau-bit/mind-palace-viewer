@@ -74,8 +74,12 @@ class App {
     this.savedView = null;    // orbit goal to restore when leaving image view
     this.loading = false;
     this.busy = false;        // true while a folder scan is in flight (blocks actions)
+    this.openPath = null;     // the folder or root the open images came from
+    this.truncated = false;   // true when that folder has more images than are read
     this._lastTexUpdate = 0;
-    this._lastRender = 0;
+    this._lastTick = 0;
+    this._nextFrame = 0;
+    this._dirty = true;       // something changed, so the next frame is drawn
     this._hoverPending = false;
     this._mouse = new THREE.Vector2();
     this._raycaster = new THREE.Raycaster();
@@ -102,7 +106,8 @@ class App {
     // logarithmicDepthBuffer keeps the placeholder fill and its frame from
     // z-fighting (flicker) when viewed from far away across the wide near/far range.
     this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, logarithmicDepthBuffer: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this._scaling = window.devicePixelRatio;
+    this.renderer.setPixelRatio(Math.min(this._scaling, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
 
     this.scene = new THREE.Scene();
@@ -146,9 +151,18 @@ class App {
 
     this.controls = new TowerControls(this.camera, this.canvas);
     this.palace = new Palace(this.scene);
+    this.palace.onChange = () => this._invalidate();
 
     window.addEventListener('resize', () => this._onResize());
+    // Frames are only drawn when something changed, so ask for one whenever the
+    // window may have lost the last.
+    window.addEventListener('focus', () => this._invalidate());
+    document.addEventListener('visibilitychange', () => this._invalidate());
+    this.canvas.addEventListener('webglcontextrestored', () => this._invalidate());
   }
+
+  // Draw the next frame. Nothing is drawn while nothing changes.
+  _invalidate() { this._dirty = true; }
 
   // Infinite-looking ground grid: a large horizontal plane whose lines are drawn
   // analytically in the fragment shader and fade to transparent past `fade`
@@ -209,11 +223,20 @@ class App {
 
   _initInput() {
     window.addEventListener('keydown', (e) => {
-      if (e.key === 'Q' && e.shiftKey) { this.ui.toggleUI(); e.preventDefault(); return; }
-      if (e.target && /input|select|textarea/i.test(e.target.tagName)) return;
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      if (/^q$/i.test(e.key) && e.shiftKey) { this.ui.toggleUI(); e.preventDefault(); return; }
+      // Fields that take text keep their keys; a slider only needs the arrows.
+      const field = e.target && e.target.closest ? e.target.closest('input, select, textarea') : null;
+      if (field && !/^(checkbox|range)$/.test(field.type)) return;
+      const slider = !!field && field.type === 'range';
       if (e.key === 'f' || e.key === 'F') this._resetView();
-      else if (e.key === 'Escape') { if (this.imageView) this._exitImageView(); else this._resetView(); }
-      else if (this.imageView && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      else if (e.key === 'Escape') {
+        if (!document.getElementById('image-menu').hidden) this._hideImageMenu();
+        else if (this._overlayOpen()) { if (this.allImages.length) this._hideOverlay(); }
+        else if (this.imageView) this._exitImageView();
+        else this._resetView();
+      }
+      else if (this.imageView && !slider && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         this._navigateImage(e.key === 'ArrowRight' ? 1 : -1);
         e.preventDefault();
       }
@@ -231,7 +254,10 @@ class App {
       else if (e.button === 2) { this._rcDownX = e.clientX; this._rcDownY = e.clientY; this._rcMoved = false; }
     });
     this.canvas.addEventListener('click', (e) => {
-      if (!this._downMoved) this._onCanvasClick(e.clientX, e.clientY);
+      // The click that closes the image menu does nothing else.
+      const closedMenu = this._closedMenu;
+      this._closedMenu = false;
+      if (!this._downMoved && !closedMenu) this._onCanvasClick(e.clientX, e.clientY);
     });
 
     // Right-click (no drag) on an opened image shows its context menu. After a
@@ -255,7 +281,8 @@ class App {
     window.addEventListener('pointerdown', (e) => {
       if (e.button === 2) return;
       const menu = document.getElementById('image-menu');
-      if (!menu.hidden && !menu.contains(e.target)) this._hideImageMenu();
+      this._closedMenu = !menu.hidden && !menu.contains(e.target);
+      if (this._closedMenu) this._hideImageMenu();
     }, true);
 
     // Run a menu action against the opened image.
@@ -283,9 +310,11 @@ class App {
         this._rcMoved = true;
       }
     });
+    this.canvas.addEventListener('pointerleave', () => { this._lastMouse = null; this._hideHover(); });
   }
 
   _wireOverlayAndButtons() {
+    document.getElementById('overlay-back').onclick = () => this._hideOverlay();
     document.getElementById('overlay-folder').onclick = () => this._openFolder();
     document.getElementById('overlay-categorized').onclick = () => this._openCategorized();
     document.getElementById('overlay-last-folder').onclick = () => this._openLast('folder');
@@ -340,16 +369,15 @@ class App {
     this._syncView();
     this._applyStreaming();
     this.grid.visible = this.cfg.showGrid;
+    this.ambient.intensity = this.cfg.ambient;
     this._updateLastButtons();
     this._updateZoomToggle();
 
     // Startup behavior: open empty (paused), the last folder, or the last root.
     if (this.cfg.startupMode === 'categorized' && this.cfg.categorizedRoot) {
-      this.mode = 'categorized';
-      await this._loadFolder(this.cfg.categorizedRoot, true, false);
+      await this._loadFolder(this.cfg.categorizedRoot, true);
     } else if (this.cfg.startupMode === 'folder' && this.cfg.folder) {
-      this.mode = 'folder';
-      await this._loadFolder(this.cfg.folder, false, false);
+      await this._loadFolder(this.cfg.folder, false);
     } else {
       this._enterEmpty();
     }
@@ -389,22 +417,48 @@ class App {
     this._save();
   }
 
+  // One write at a time: what changes while one is running goes into the next, so
+  // dragging a slider does not queue up a write for every step.
   async _save() {
-    try { await api.saveSettings(this.cfg); } catch (e) { console.warn('save failed', e); }
+    this._saveWanted = true;
+    if (this._saving) return;
+    this._saving = true;
+    while (this._saveWanted) {
+      this._saveWanted = false;
+      try { await api.saveSettings(this.cfg); } catch (e) { console.warn('save failed', e); }
+    }
+    this._saving = false;
+  }
+
+  // Take the towers and everything that belongs to them off the screen.
+  _clearScene() {
+    this.palace.dispose();
+    this.layout = null;
+    this.focusedTower = null;
+    this._leaveImage();
+    this._finishLoading();
+    this._updateMarkers();
+    this._hideHover();
+    this.ui.setTowers(0);
+    this.ui.setStats('');
+  }
+
+  // Forget the opened image, without moving the camera.
+  _leaveImage() {
+    this.imageView = false;
+    this.savedView = null;
+    this._imagePanel = null;
+    this._shortened = null;
+    this._hideImageMenu();
   }
 
   // Empty mode: no folder, scene disposed, render loop paused to save CPU/GPU.
   _enterEmpty() {
     this.mode = 'empty';
     this.idle = true;
-    this.focusedTower = null;
-    this.imageView = false;
-    this.savedView = null;
-    this.palace.dispose();
-    this.layout = null;
-    this.groundCircle.visible = false;
-    this.skyCircle.visible = false;
+    this._clearScene();
     this.allImages = [];
+    this.openPath = null;
     this.categorized = false;
     this._syncView();
     this.ui.setCategories(false, [], false);
@@ -417,18 +471,14 @@ class App {
     if (this.busy) return;
     const folder = await api.chooseFolder();
     if (!folder) return;
-    this.cfg.folder = folder;
-    this.mode = 'folder';
-    await this._loadFolder(folder, false, true);
+    await this._loadFolder(folder, false);
   }
 
   async _openCategorized() {
     if (this.busy) return;
     const root = await api.chooseFolder();
     if (!root) return;
-    this.cfg.categorizedRoot = root;
-    this.mode = 'categorized';
-    await this._loadFolder(root, true, true);
+    await this._loadFolder(root, true);
   }
 
   // Reopen the remembered folder / categorized root without the picker.
@@ -437,11 +487,12 @@ class App {
     const categorized = mode === 'categorized';
     const path = categorized ? this.cfg.categorizedRoot : this.cfg.folder;
     if (!path) return;
-    this.mode = mode;
-    await this._loadFolder(path, categorized, false);
+    await this._loadFolder(path, categorized);
   }
 
-  async _loadFolder(folder, categorized, save) {
+  // Scan a folder and build it. Only then does it become the open one: if it cannot
+  // be read, has no images or the scan is canceled, what was open stays open.
+  async _loadFolder(folder, categorized) {
     if (this.busy) return;
     this.idle = false; // resume rendering for the scan/build
     // Reveal the scene so the user can orbit / open panels while scanning, but
@@ -454,7 +505,10 @@ class App {
     let unlisten = () => {};
     try {
       unlisten = await api.onScanProgress((p) => this._onScanProgress(p));
+      // Cancel can also be pressed just before the scan starts or just as it ends.
+      if (this._scanCanceling) throw SCAN_CANCELED;
       result = await api.listImages(folder, categorized);
+      if (this._scanCanceling) throw SCAN_CANCELED;
     } catch (e) {
       unlisten();
       this._finishScan();
@@ -462,11 +516,9 @@ class App {
       if (String(e).includes(SCAN_CANCELED)) {
         // User canceled: keep any existing scene; otherwise return to start.
         this.ui.setStatus('Scan canceled');
-        if (!this.layout) this._enterEmpty();
+        if (!this.allImages.length) this._enterEmpty();
       } else {
-        this.ui.setStatus('');
-        if (!this.layout) this.idle = true; // nothing to render
-        this._showOverlay(`Could not read folder:\n${e}`);
+        this._nothingOpened(`Could not read folder:\n${e}`);
       }
       return;
     }
@@ -476,34 +528,35 @@ class App {
 
     const images = result ? result.images : null;
     if (!images || images.length === 0) {
-      this._showOverlay('No images found in that folder.');
-      this.ui.setStatus('');
-      this.allImages = [];
-      this.categorized = false;
-      this.idle = true; // nothing to render
-      this._syncView();
-      this.ui.setCategories(false, [], false);
+      this._nothingOpened('No images found in that folder.');
       return;
     }
+    this.mode = categorized ? 'categorized' : 'folder';
+    this.openPath = folder;
+    this.cfg[categorized ? 'categorizedRoot' : 'folder'] = folder;
+    this.truncated = !!result.truncated;
     this.allImages = images;
     this.categorized = categorized && !!result.categorized;
     this.categories = result.categories || [];
     this._noteTypes(result.types, result.cameFrom);
     this._syncView();
     this.ui.setCategories(this.categorized, this.categories, !!result.hasUncategorized);
-    if (save) await this._save();
     this._rebuild();
     this._hideOverlay();
     this._updateLastButtons();
   }
 
+  // Say why a folder did not open, over whatever was open before.
+  _nothingOpened(message) {
+    if (this.layout) this._updateStats();
+    else this.ui.setStatus('');
+    if (!this.allImages.length) this.idle = true; // nothing to render
+    this._showOverlay(message);
+  }
+
   async _rescan() {
-    if (this.busy) return;
-    if (this.mode === 'categorized' && this.cfg.categorizedRoot) {
-      await this._loadFolder(this.cfg.categorizedRoot, true, false);
-    } else if (this.mode === 'folder' && this.cfg.folder) {
-      await this._loadFolder(this.cfg.folder, false, false);
-    }
+    if (this.busy || !this.openPath) return;
+    await this._loadFolder(this.openPath, this.mode === 'categorized');
   }
 
   // Whether the view allows an image. In a plain folder only a known NSFW level
@@ -565,6 +618,7 @@ class App {
   _applyStreaming() {
     this.palace.maxLoaded = this.cfg.budgetEnabled ? this.cfg.textureBudget : Infinity;
     this.palace.viewDistance = this.cfg.viewDistanceEnabled ? this.cfg.viewDistance : Infinity;
+    this._invalidate();
   }
 
   _rebuild() {
@@ -573,18 +627,18 @@ class App {
     this._applyStreaming();
     const images = this._selectImages();
     if (images.length === 0) {
-      this.palace.dispose();
-      this.layout = null;
+      this._clearScene();
       this.ui.clearPending();
       this.ui.setStatus('No images match the categories and the view settings');
+      this._save();
       return;
     }
     this.layout = this.palace.build(images, this.cfg);
     this.focusedTower = null;
-    this.imageView = false;
-    this.savedView = null;
+    this._leaveImage();
+    this._hideHover();
     this.controls.setVerticalLimits(this.layout.minY, this.layout.maxY);
-    this.controls.targetGoal.set(0, (this.layout.minY + this.layout.maxY) / 2, 0);
+    this._fitExtent();
     this._frameAll();
     this._updateMarkers();
     this._updateStats();
@@ -593,8 +647,17 @@ class App {
     this._save();
   }
 
+  // Let the camera out far enough to see the whole scene, and see that far.
+  _fitExtent() {
+    if (this.layout) this.controls.setExtent(this.palace.bounds);
+    const size = this.layout ? this.palace.bounds.getSize(new THREE.Vector3()).length() : 0;
+    this.camera.far = Math.max(2600, this.controls.maxRadius + size);
+    this.camera.updateProjectionMatrix();
+  }
+
   // Position/show the centre pads for the current scene bounds.
   _updateMarkers() {
+    this._invalidate();
     if (!this.layout) { this.groundCircle.visible = false; this.skyCircle.visible = false; return; }
     const b = this.palace.bounds;
     const c = b.getCenter(new THREE.Vector3());
@@ -615,7 +678,7 @@ class App {
     for (const id of ['btn-folder', 'btn-categorized', 'overlay-folder',
                       'overlay-categorized', 'overlay-last-folder', 'overlay-last-categorized',
                       'settings-last-folder', 'settings-last-categorized',
-                      'settings-rebuild', 'settings-rescan']) {
+                      'settings-rebuild', 'settings-rescan', 'loading-rebuild']) {
       const el = document.getElementById(id);
       if (el) el.disabled = busy;
     }
@@ -665,6 +728,7 @@ class App {
   _startLoading() {
     this.loading = true;
     this.controls.enabled = false;
+    this.controls.release();
     clearTimeout(this._cancelTimer);
     const spinner = document.getElementById('loading-spinner');
     spinner.classList.remove('canceled');
@@ -707,22 +771,19 @@ class App {
   _onCamera(id) {
     if (!this.layout) return;
     // Any preset leaves image close-up (without restoring — the preset is the new view).
-    this.imageView = false;
-    this.savedView = null;
-    this._imagePanel = null;
-    this._hideImageMenu();
+    this._leaveImage();
     this.palace.resetTowerAngles();
 
     const box = this.palace.bounds;
     const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3());
-    const span = Math.max(size.x, size.z);
 
     if (id === 'center') {
       this.focusedTower = null;
       this.controls.frame(box);
     } else if (id === 'ground') {
       // Stand near the centre at ground level and look up the towers.
+      this.focusedTower = null;
       this.controls.setView({
         target: new THREE.Vector3(center.x, box.max.y * 0.95, center.z),
         phi: Math.PI * 0.95,
@@ -734,19 +795,25 @@ class App {
       this.controls.setView({
         target: center.clone(),
         phi: 0.12,
-        radius: Math.max(span, size.y) * 1.1,
+        radius: this.controls.fitRadius(box, this.controls.thetaGoal, 0.12),
       });
     } else if (id.startsWith('tower:')) {
       const index = parseInt(id.slice(6), 10);
       const t = this.palace.towerInfos[index];
       if (!t) return;
       this.focusedTower = index;
-      const height = t.topY - t.baseY;
-      const maxDim = Math.max(this.layout.radius * 2 * 1.4, height);
-      const fov = (this.camera.fov * Math.PI) / 180;
+      const wide = this.layout.radius * 1.2;
+      const tower = new THREE.Box3(
+        new THREE.Vector3(t.x - wide, t.baseY, t.z - wide),
+        new THREE.Vector3(t.x + wide, t.topY, t.z + wide)
+      );
+      // Seen from the side: after the ground or sky view the camera would otherwise
+      // end up under the floor, or see nothing but the roof.
+      const phi = THREE.MathUtils.clamp(this.controls.phiGoal, Math.PI * 0.25, Math.PI * 0.5);
       this.controls.setView({
-        target: new THREE.Vector3(t.x, (t.baseY + t.topY) / 2, t.z),
-        radius: (maxDim / (2 * Math.tan(fov / 2))) * 1.15,
+        target: tower.getCenter(new THREE.Vector3()),
+        radius: this.controls.fitRadius(tower, this.controls.thetaGoal, phi),
+        phi,
       });
     }
   }
@@ -808,11 +875,19 @@ class App {
     this.imageView = true;
     this._imagePanel = panel; // target for the right-click context menu
     this._hideImageMenu();
-    if (fresh && this._towerRotationActive()) this._frontAz = Math.atan2(panel.normal.x, panel.normal.z);
+    this._hideHover();
+    if (fresh && this._towerRotationActive()) this._frontAz = this._azimuthOf(panel);
     // keepZoom: just lock onto / centre the image at the current zoom; otherwise
     // fit it to ~90%, centred, head-on.
     const radius = keepZoom ? this.controls.radiusGoal : this._imageFitRadius(panel);
     this._applyImageFraming(panel, { radius, offsetY: 0 });
+  }
+
+  // The direction a panel faces now, with its tower turned as it is (stepping back
+  // from an image leaves the tower turned).
+  _azimuthOf(panel) {
+    const tower = this.palace.towerInfos[panel.towerIndex];
+    return Math.atan2(panel.normal.x, panel.normal.z) + (tower ? tower.angleGoal : 0);
   }
 
   // Rotate-tower browsing applies only to outer-only builds (see Palace.build).
@@ -828,9 +903,22 @@ class App {
     return Math.max(dH, dW);
   }
 
-  _applyImageFraming(panel, framing) {
+  _applyImageFraming(panel, { radius, offsetY }) {
+    const framing = { radius: this._radiusFor(panel, radius), offsetY };
     if (this._towerRotationActive()) this._frameImageRotating(panel, framing);
     else this._frameImage(panel, framing);
+  }
+
+  // An inside image is looked at from within the tower: from further off, the
+  // opposite wall would be in the way. The distance that was wanted comes back
+  // with the next outside image, unless the user has zoomed in between.
+  _radiusFor(panel, radius) {
+    if (this._shortened && radius === this._shortened.to) radius = this._shortened.from;
+    this._shortened = null;
+    const most = this.layout ? this.layout.radius * 1.7 : Infinity;
+    if (!panel.inside || radius <= most) return radius;
+    this._shortened = { from: radius, to: most };
+    return most;
   }
 
   // Default framing: orbit the camera to view a panel head-on at a given zoom
@@ -893,12 +981,9 @@ class App {
 
   _exitImageView() {
     if (!this.imageView) return;
-    this.imageView = false;
-    this._imagePanel = null;
-    this._hideImageMenu();
     this.palace.resetTowerAngles(); // un-spin the tower on the way out
     if (this.savedView) this.controls.setView(this.savedView);
-    this.savedView = null;
+    this._leaveImage();
   }
 
   // Click-out: instead of snapping back to the pre-focus orbit, pull the camera
@@ -906,10 +991,10 @@ class App {
   // the image lock, leaving you free-orbiting from there.
   _zoomOutAndRelease() {
     const panel = this._imagePanel;
-    if (!panel) { this.imageView = false; this.savedView = null; this._hideImageMenu(); return; }
+    if (!panel) { this._leaveImage(); return; }
     // Pull back to the default exit distance — but if already zoomed out further
     // than that, keep the current distance rather than zooming back in.
-    const radius = Math.max(this.controls.radiusGoal, this._imageFitRadius(panel) * 2.2);
+    const radius = this._radiusFor(panel, Math.max(this.controls.radiusGoal, this._imageFitRadius(panel) * 2.2));
     if (this._towerRotationActive()) {
       // Tower stays spun where it is; just dolly back along the fixed front.
       const ti = this.palace.towerInfos[panel.towerIndex];
@@ -926,19 +1011,13 @@ class App {
         radius, theta: Math.atan2(N.x, N.z), phi: Math.PI / 2,
       });
     }
-    this.imageView = false;
-    this._imagePanel = null;
-    this.savedView = null;
-    this._hideImageMenu();
+    this._leaveImage();
   }
 
   // F / Esc when not in image view: drop focus and frame the whole scene.
   _resetView() {
-    this.imageView = false;
-    this.savedView = null;
+    this._leaveImage();
     this.focusedTower = null;
-    this._imagePanel = null;
-    this._hideImageMenu();
     this.palace.resetTowerAngles();
     this._frameAll();
   }
@@ -965,7 +1044,14 @@ class App {
       const resp = await fetch(api.fileUrl(panel.path));
       let blob = await resp.blob();
       if (blob.type !== 'image/png') {
-        const bmp = await createImageBitmap(blob);
+        // createImageBitmap does not take an SVG; an image element does.
+        const bmp = await createImageBitmap(blob).catch(async () => {
+          const image = new Image();
+          image.crossOrigin = 'anonymous';
+          image.src = api.fileUrl(panel.path);
+          await image.decode();
+          return image;
+        });
         const canvas = document.createElement('canvas');
         canvas.width = bmp.width;
         canvas.height = bmp.height;
@@ -1009,21 +1095,28 @@ class App {
       if (!this.cfg.rotateTower) this.palace.resetTowerAngles();
       if (this.imageView && this._imagePanel) {
         if (this._towerRotationActive()) {
-          this._frontAz = Math.atan2(this._imagePanel.normal.x, this._imagePanel.normal.z);
+          this._frontAz = this._azimuthOf(this._imagePanel);
         }
         this._resetImageFraming();
       }
     }
     // fpsCap is read directly by the render loop; nothing to apply here.
+    this._invalidate();
     this._save();
   }
 
   _onResize() {
     this.camera.aspect = window.innerWidth / window.innerHeight;
-    this.camera.updateProjectionMatrix();
+    this._fitExtent();
+    this._scaling = window.devicePixelRatio;
+    this.renderer.setPixelRatio(Math.min(this._scaling, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this._invalidate();
   }
 
+  _hideHover() {
+    document.getElementById('hover-label').hidden = true;
+  }
 
   _updateHover() {
     this._hoverPending = false;
@@ -1045,39 +1138,45 @@ class App {
 
   _updateStats() {
     if (!this.layout) return;
-    const folderName = this.cfg.folder ? this.cfg.folder.replace(/\\/g, '/').split('/').pop() : '—';
+    const folderName = folderLabel(this.openPath) || '—';
     const available = this.available;
-    const sampled = this.cfg.sampleMode && available > this.layout.total;
-    const imageLine = sampled
-      ? `${this.layout.total} of ${available} (random sample)`
+    const imageLine = available > this.layout.total
+      ? `${this.layout.total} of ${available} (${this.cfg.sampleMode ? 'random sample' : 'the towers are full'})`
       : `${this.layout.total}`;
+    const truncated = this.truncated
+      ? `Only the first <b>${this.allImages.length}</b> images of the folder were read.<br>`
+      : '';
     this.ui.setTowers(this.layout.towers);
     const towerLine = this.layout.towers > 1 ? ` · ${this.layout.towers} towers` : '';
     this.ui.setStatus(`${this.layout.total} images · ${this.layout.numFloors} floors${towerLine}`);
     this.ui.setStats(
       `Folder: <b>${escapeHtml(folderName)}</b><br>` +
-      `Images: <b>${imageLine}</b><br>` +
+      `Images: <b>${imageLine}</b><br>` + truncated +
       `Towers: <b>${this.layout.towers}</b> · floors: <b>${this.layout.numFloors}</b> · per floor: <b>${this.layout.perFloor}</b>`
     );
   }
 
-  _showOverlay(msg, scanning) {
-    const o = document.getElementById('overlay');
+  _showOverlay(msg) {
     document.getElementById('overlay-msg').textContent = msg;
-    document.querySelector('.overlay-actions').hidden = !!scanning;
-    if (!scanning) this._updateLastButtons();
-    o.classList.remove('hidden');
+    // A way back when something is still open behind it.
+    document.getElementById('overlay-back').hidden = !this.allImages.length;
+    this._updateLastButtons();
+    this._hideHover();
+    document.getElementById('overlay').classList.remove('hidden');
+  }
+
+  _overlayOpen() {
+    return !document.getElementById('overlay').classList.contains('hidden');
   }
 
   // Show "Open last …" buttons (in both the overlay and the settings panel) only
   // for remembered paths, labelled with the folder name (full path on hover).
   _updateLastButtons() {
-    const name = (p) => (p ? p.replace(/\\/g, '/').split('/').filter(Boolean).pop() : '');
     const set = (id, path, label) => {
       const el = document.getElementById(id);
       if (!el) return;
       el.hidden = !path;
-      if (path) { el.textContent = `${label} · ${name(path)}`; el.title = path; }
+      if (path) { el.textContent = `${label} · ${folderLabel(path)}`; el.title = path; }
     };
     set('overlay-last-folder', this.cfg.folder, 'Open last folder');
     set('overlay-last-categorized', this.cfg.categorizedRoot, 'Open last categorized root');
@@ -1099,30 +1198,51 @@ class App {
       // Empty mode: render loop idles to save CPU/GPU until a folder is opened.
       if (this.idle) return;
 
-      // FPS cap: skip the whole frame's work until the interval has elapsed.
-      // A small slack avoids beating just under the target each frame.
+      // Dragged to a monitor with another scaling, the window can keep its size in
+      // CSS pixels, and then there is no resize event.
+      if (window.devicePixelRatio !== this._scaling) this._onResize();
+
+      // FPS cap: skip the whole frame's work until it is due. Due times are a fixed
+      // step apart, so the average is right on a screen whose rate is no multiple of
+      // the cap (60 on a 143 Hz screen). A little slack absorbs jitter.
       const cap = this.cfg.fpsCap;
       if (cap > 0) {
         const interval = 1000 / cap;
-        if (now - this._lastRender < interval - 1.5) return;
+        if (now < this._nextFrame - 1) return;
+        this._nextFrame = Math.max(this._nextFrame, now - interval) + interval;
       }
-      this._lastRender = now;
+      const dt = Math.min(0.1, Math.max(0, now - this._lastTick) / 1000);
+      this._lastTick = now;
 
-      this.controls.update();
-      this.palace.updateTowers(); // animate any in-progress tower spin (browse mode)
+      const moved = this.controls.update(dt);
+      const turned = this.palace.updateTowers(dt); // tower spin (browse mode)
+      if (moved || turned) {
+        this._dirty = true;
+        // What is under the pointer has changed too.
+        if (!document.getElementById('hover-label').hidden) this._hoverPending = true;
+      }
+      if (this._dirty) this.palace.cull(this.camera);
 
-      // Stream textures + cull a few times a second based on camera position.
-      if (now - this._lastTexUpdate > 160) {
+      // Load and unload textures a few times a second, by distance to the camera. The
+      // first set, which the user waits for, is fetched as fast as it comes in.
+      if (this.loading || now - this._lastTexUpdate > 160) {
         this._lastTexUpdate = now;
-        this.palace.updateTextures(this.camera);
+        this.palace.stream();
         if (this.loading) this._updateLoading();
       }
       if (this._hoverPending) this._updateHover();
 
+      if (!this._dirty) return;
+      this._dirty = false;
       this.renderer.render(this.scene, this.camera);
     };
     requestAnimationFrame(tick);
   }
+}
+
+// The last part of a path, or a drive's own name.
+function folderLabel(path) {
+  return path ? path.replace(/\\/g, '/').split('/').filter(Boolean).pop() || path : '';
 }
 
 function escapeHtml(s) {

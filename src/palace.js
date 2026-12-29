@@ -2,6 +2,7 @@
 
 import * as THREE from './lib/three.module.js';
 import { api } from './api.js';
+import { dampingFor } from './controls.js';
 
 const PLACEHOLDER_COLOR = 0x121a28;
 const FRAME_COLOR = 0x1b2741;
@@ -32,6 +33,12 @@ export class Palace {
     this.maxInFlight = 8;
     this.viewDistance = 120;
     this.bounds = new THREE.Box3();
+    // Called whenever something here looks different, so the app draws it.
+    this.onChange = () => {};
+    // Goes up with every build: an image that was still loading for an earlier
+    // one is thrown away when it arrives.
+    this._generation = 0;
+    this._needsStream = false;
 
     // Streaming progress, read by the app to drive the loading spinner.
     this.desiredCount = 0;
@@ -58,10 +65,11 @@ export class Palace {
     this._frustum = new THREE.Frustum();
     this._projScreen = new THREE.Matrix4();
     this._cullSphere = new THREE.Sphere();
-    this._visible = []; // reused scratch list of currently-visible panels
+    this._inRange = []; // reused scratch list of the panels within view distance
   }
 
   dispose() {
+    this._generation++;
     // Textures are panel-owned; the traversal below frees the rest (geometries
     // and per-panel/structure materials), skipping the shared resources.
     for (const p of this.panels) {
@@ -75,6 +83,11 @@ export class Palace {
     this.imageMeshes = [];
     this.loadedQueue = [];
     this.inFlight = 0;
+    this.desiredCount = 0;
+    this.pendingLoads = 0;
+    this._inRange.length = 0;
+    this.bounds.makeEmpty();
+    this.onChange();
   }
 
   _disposeGroup(group) {
@@ -127,8 +140,6 @@ export class Palace {
 
     const offsets = this._towerOffsets(towerCount, cfg.arrangement, radius, cfg.towerDistance);
 
-    this.bounds.makeEmpty();
-    this.towerGroups = [];
     this.towerInfos = []; // {x, z, baseY, topY, group, angle, angleGoal} per tower
     let maxFloors = 1;
     let used = 0;
@@ -268,6 +279,7 @@ export class Palace {
         cell: { w: cellW, h: cellH },
         center: new THREE.Vector3(px, y, pz),
         normal,
+        inside: face === 'in',
         towerIndex,
         boundRadius: 0.5 * Math.hypot(cellW, cellH) * 1.15,
         loaded: false,
@@ -332,11 +344,11 @@ export class Palace {
     }
   }
 
-  // Per-cycle: cull by frustum + view distance, then keep the nearest visible
-  // panels textured within the budget — de-loading far/off-screen panels so the
-  // freed slots can re-load nearer ones as the camera moves.
-  updateTextures(camera) {
+  // Show the panels in the frustum and within view distance. Runs for every frame
+  // that is drawn: any less often and images pop in late while turning.
+  cull(camera) {
     if (this.panels.length === 0) return;
+    this._needsStream = true;
     const camPos = camera.position;
     const maxDistSq = this.viewDistance * this.viewDistance;
 
@@ -348,8 +360,8 @@ export class Palace {
     this._frustum.setFromProjectionMatrix(this._projScreen);
 
     // Frustum culling controls *rendering* only. Texture retention is based on
-    // distance + budget — NOT frustum — so an image that merely scrolls off
-    // screen (e.g. while rotating) stays loaded and doesn't churn. `inRange`
+    // distance + budget (stream()) — NOT frustum — so an image that merely scrolls
+    // off screen (e.g. while rotating) stays loaded and doesn't churn. `inRange`
     // panels are the candidates to keep textured.
     // Per-tower rotation (browse mode) moves panels in world space, so cull/stream
     // against the rotated position, not the at-rest `center`. Precompute each
@@ -362,7 +374,7 @@ export class Palace {
     }
 
     const sphere = this._cullSphere;
-    const inRange = this._visible;
+    const inRange = this._inRange;
     inRange.length = 0;
     for (const p of this.panels) {
       const ti = tinfo[p.towerIndex];
@@ -374,7 +386,6 @@ export class Palace {
       const ddx = wx - camPos.x, ddy = wy - camPos.y, ddz = wz - camPos.z;
       const distSq = ddx * ddx + ddy * ddy + ddz * ddz;
       p._distSq = distSq;
-      p._desired = false;
       const within = distSq <= maxDistSq;
       sphere.center.set(wx, wy, wz);
       sphere.radius = p.boundRadius;
@@ -382,9 +393,17 @@ export class Palace {
       if (p.group.visible !== renderVisible) p.group.visible = renderVisible;
       if (within) inRange.push(p);
     }
+  }
 
-    // While paused (build canceled), do nothing but render culling above.
-    if (this.paused) return;
+  // A few times a second: keep the nearest panels in range textured within the
+  // budget, de-loading far ones so the freed slots can re-load nearer ones as the
+  // camera moves. Works from the distances of the last cull().
+  stream() {
+    // While paused (build canceled), nothing is loaded or unloaded.
+    if (this.paused || !this._needsStream) return;
+    this._needsStream = false;
+    const inRange = this._inRange;
+    for (const p of this.panels) p._desired = false;
 
     // The nearest `maxLoaded` in-range panels are the ones we want textured.
     inRange.sort((a, b) => a._distSq - b._distSq);
@@ -420,12 +439,15 @@ export class Palace {
   }
 
   _loadPanel(panel) {
+    const generation = this._generation;
     panel.loading = true;
     this.inFlight++;
     this.loader.load(
       api.fileUrl(panel.path),
       (texture) => {
+        if (generation !== this._generation) { texture.dispose(); return; }
         this.inFlight--;
+        this._needsStream = true;
         panel.loading = false;
         texture.colorSpace = THREE.SRGBColorSpace;
         texture.anisotropy = 4;
@@ -434,14 +456,17 @@ export class Palace {
         this._fitMesh(panel, texture.image);
         panel.loaded = true;
         this.loadedQueue.push(panel);
+        this.onChange();
       },
       undefined,
       () => {
+        if (generation !== this._generation) return;
         this.inFlight--;
+        this._needsStream = true;
         panel.loading = false;
         panel.loaded = true; // don't retry a broken file
         panel.mesh.material = new THREE.MeshBasicMaterial({ color: 0x2a1420 });
-        panel.mesh.updateMatrix();
+        this.onChange();
       }
     );
   }
@@ -453,6 +478,7 @@ export class Palace {
     panel.mesh.scale.set(panel.cell.w, panel.cell.h, 1);
     panel.mesh.updateMatrix();
     panel.loaded = false;
+    this.onChange();
   }
 
   // Fit the image to its cell preserving aspect; cell already fills most of the
@@ -469,8 +495,10 @@ export class Palace {
     panel.mesh.updateMatrix();
   }
 
+  // Only what is on screen: a raycast also hits hidden meshes, such as images
+  // beyond the view distance.
   raycastTargets() {
-    return this.imageMeshes;
+    return this.imageMeshes.filter((mesh) => mesh.parent.visible);
   }
 
   // Set a tower's target Y-rotation (radians), choosing the equivalent angle
@@ -491,19 +519,17 @@ export class Palace {
   }
 
   // Damp each tower toward its goal rotation. Returns true while any is moving.
-  updateTowers() {
+  // `dt` = seconds since the last call.
+  updateTowers(dt = 1 / 60) {
     let moving = false;
-    const d = 0.18;
+    const d = dampingFor(0.18, dt);
     for (const ti of this.towerInfos) {
       if (!ti.group) continue;
       const diff = ti.angleGoal - ti.angle;
       if (diff === 0) continue; // settled — leave the transform untouched
-      if (Math.abs(diff) > 1e-4) {
-        ti.angle += diff * d;
-        moving = true;
-      } else {
-        ti.angle = ti.angleGoal; // snap the last sliver
-      }
+      if (Math.abs(diff) > 1e-4) ti.angle += diff * d;
+      else ti.angle = ti.angleGoal; // snap the last sliver
+      moving = true;
       ti.group.rotation.y = ti.angle;
     }
     return moving;

@@ -241,11 +241,14 @@ export class UI {
       const input = document.createElement('input');
       input.type = 'number';
       input.min = f.min; input.max = f.max; input.step = f.step; input.value = val;
-      input.oninput = () => {
-        let v = parseFloat(input.value);
-        if (!Number.isFinite(v)) return;
-        v = Math.max(f.min, Math.min(f.max, v));
-        this.cfg[f.key] = v;
+      // Taken when it is finished (Enter, leaving the field, the arrows), not on the
+      // way: "1000" starts as "1", which would unload nearly every image.
+      input.onchange = () => {
+        const v = Math.round(parseFloat(input.value));
+        const next = Number.isFinite(v) ? Math.max(f.min, Math.min(f.max, v)) : this.cfg[f.key];
+        input.value = next;
+        if (next === this.cfg[f.key]) return;
+        this.cfg[f.key] = next;
         this._emit(f);
       };
       wrap.append(label, input);

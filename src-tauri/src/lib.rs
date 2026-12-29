@@ -128,6 +128,8 @@ struct ImageInfo {
 #[serde(rename_all = "camelCase")]
 struct ScanResult {
     images: Vec<ImageInfo>,
+    // True when the folder has more images than MAX_IMAGES; the rest are not read.
+    truncated: bool,
     // Categories present among the scanned images (sidecar order first).
     categories: Vec<String>,
     // True in categorized mode when the folder is in a categorized library.
@@ -171,8 +173,9 @@ fn collect_images(
     out: &mut Vec<ImageInfo>,
     app: &AppHandle,
     last: &mut Instant,
+    truncated: &mut bool,
 ) {
-    if out.len() >= MAX_IMAGES || SCAN_CANCEL.load(Ordering::Relaxed) {
+    if *truncated || SCAN_CANCEL.load(Ordering::Relaxed) {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -198,6 +201,7 @@ fn collect_images(
             continue;
         }
         if out.len() >= MAX_IMAGES {
+            *truncated = true;
             return;
         }
         let metadata = fs::metadata(&path).ok();
@@ -233,7 +237,7 @@ fn collect_images(
         if SCAN_CANCEL.load(Ordering::Relaxed) {
             return;
         }
-        collect_images(root, &sub, depth + 1, out, app, last);
+        collect_images(root, &sub, depth + 1, out, app, last, truncated);
     }
 }
 
@@ -295,7 +299,8 @@ async fn list_images(
         }
         let mut images = Vec::new();
         let mut last = Instant::now();
-        collect_images(&root, &root, 0, &mut images, &app, &mut last);
+        let mut truncated = false;
+        collect_images(&root, &root, 0, &mut images, &app, &mut last, &mut truncated);
         if SCAN_CANCEL.load(Ordering::Relaxed) {
             return Err(SCAN_CANCELED.to_string());
         }
@@ -362,6 +367,7 @@ async fn list_images(
 
         Ok(ScanResult {
             images,
+            truncated,
             categories,
             categorized: categorized_ok,
             has_uncategorized,
@@ -441,7 +447,15 @@ fn save_settings(app: AppHandle, settings: serde_json::Value) -> Result<(), Stri
     }
     let data = serde_json::to_string_pretty(&settings)
         .map_err(|e| format!("Failed to serialize settings: {e}"))?;
-    fs::write(path, data).map_err(|e| format!("Failed to save settings: {e}"))
+    write_whole(&path, &data).map_err(|e| format!("Failed to save settings: {e}"))
+}
+
+// Written beside the file and then put in its place, so that a crash or a full disk
+// halfway leaves the old settings instead of a broken file, which reads as none.
+fn write_whole(path: &Path, data: &str) -> std::io::Result<()> {
+    let unfinished = path.with_extension("json.tmp");
+    fs::write(&unfinished, data)?;
+    fs::rename(&unfinished, path)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -478,6 +492,18 @@ mod tests {
             listed_under(media_labels::NO_TYPE.into(), true, false).as_deref(),
             Some(media_labels::NO_TYPE)
         );
+    }
+
+    #[test]
+    fn settings_are_replaced_whole() {
+        let root = std::env::temp_dir().join(format!("mind-palace-settings-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("settings.json");
+        write_whole(&path, "a longer first version").unwrap();
+        write_whole(&path, "second").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "second");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1, "nothing is left beside it");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

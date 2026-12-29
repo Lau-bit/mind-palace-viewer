@@ -66,7 +66,7 @@ html, body {
   text-transform: uppercase;
   color: #eaf1fb;
 }
-.overlay-card p { color: var(--muted); margin: 0 0 22px; line-height: 1.5; }
+.overlay-card p { color: var(--muted); margin: 0 0 22px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
 .overlay-actions { display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
 
 .progress {
@@ -287,6 +287,8 @@ html, body {
   z-index: 18;
   backdrop-filter: blur(8px);
 }
+/* A folder can be scanned while the last one is still loading: one above the other. */
+#loading-spinner:not([hidden]) ~ #scan-spinner { bottom: 96px; }
 .loading-spinner .cancel {
   pointer-events: auto; /* but the cancel button itself is clickable */
   appearance: none;
@@ -298,6 +300,7 @@ html, body {
   font-size: 12px;
   cursor: pointer;
 }
+.loading-spinner .cancel:disabled { opacity: 0.4; pointer-events: none; }
 .loading-spinner .cancel:hover { background: var(--accent-dim); border-color: var(--accent); }
 .spinner {
   width: 18px;

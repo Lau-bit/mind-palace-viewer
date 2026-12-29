@@ -41,6 +41,7 @@
       <h1>Mind Palace</h1>
       <p id="overlay-msg">Open a folder of images, or a categorized root.</p>
       <div class="overlay-actions">
+        <button id="overlay-back" class="btn" hidden>Back to the scene</button>
         <button id="overlay-folder" class="btn primary">Open folder…</button>
         <button id="overlay-categorized" class="btn">Open categorized root…</button>
         <button id="overlay-last-folder" class="btn" hidden>Open last folder</button>
@@ -153,10 +154,10 @@
         <dt>Left&nbsp;drag</dt><dd>Orbit around the tower</dd>
         <dt>Right&nbsp;drag (hold)</dt><dd>Pan up &amp; down through floors</dd>
         <dt>Scroll&nbsp;wheel</dt><dd>Move in / out — through the walls into the core</dd>
-        <dt>Double&nbsp;click</dt><dd>Fly to an image</dd>
-        <dt>Esc</dt><dd>Pull back out to the orbit</dd>
+        <dt>Click</dt><dd>Focus a tower, then open an image</dd>
+        <dt>Esc</dt><dd>Close the image, else frame the scene</dd>
         <dt>Shift&nbsp;+&nbsp;Q</dt><dd>Toggle all UI</dd>
-        <dt>F</dt><dd>Frame the whole tower</dd>
+        <dt>F</dt><dd>Frame the whole scene</dd>
       </dl>
       <div id="info-stats" class="stats"></div>
       <p class="muted">Images are arranged on the walls of a multi-floor data tower. The

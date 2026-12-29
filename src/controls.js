@@ -48,7 +48,11 @@ export class TowerControls {
     dom.addEventListener('contextmenu', (e) => e.preventDefault());
     dom.addEventListener('pointerdown', (e) => this._onDown(e));
     window.addEventListener('pointermove', (e) => this._onMove(e));
-    window.addEventListener('pointerup', (e) => this._onUp(e));
+    window.addEventListener('pointerup', () => this.release());
+    // The button can go up where the page never hears of it (another window takes
+    // over mid-drag); without these the camera would stay glued to the pointer.
+    window.addEventListener('pointercancel', () => this.release());
+    window.addEventListener('blur', () => this.release());
     dom.addEventListener('wheel', (e) => this._onWheel(e), { passive: false });
   }
 
@@ -65,6 +69,7 @@ export class TowerControls {
 
   _onMove(e) {
     if (!this._dragging) return;
+    if (e.buttons === 0) { this.release(); return; }
     const dx = e.clientX - this._lastX;
     const dy = e.clientY - this._lastY;
     this._lastX = e.clientX;
@@ -82,7 +87,8 @@ export class TowerControls {
     this.changed = true;
   }
 
-  _onUp() {
+  // End a drag, if there is one.
+  release() {
     this._dragging = null;
     this.dom.classList.remove('grabbing');
   }
@@ -129,14 +135,35 @@ export class TowerControls {
 
   // Fit a bounding box in view from outside.
   frame(box) {
-    const center = box.getCenter(new THREE.Vector3());
-    const size = box.getSize(new THREE.Vector3());
-    this.targetGoal.copy(center);
-    const maxDim = Math.max(size.x, size.y, size.z);
-    const fov = (this.camera.fov * Math.PI) / 180;
-    this.radiusGoal = clamp((maxDim / (2 * Math.tan(fov / 2))) * 1.25, this.minRadius, this.maxRadius);
-    this.phiGoal = Math.PI * 0.46;
-    this.changed = true;
+    const phi = Math.PI * 0.46;
+    this.setView({ target: box.getCenter(new THREE.Vector3()), radius: this.fitRadius(box, this.thetaGoal, phi), phi });
+  }
+
+  // Distance from the centre of a box at which all of it is in view, in a window
+  // of any shape, seen from the given direction.
+  fitRadius(box, theta = this.thetaGoal, phi = this.phiGoal) {
+    const tanV = Math.tan((this.camera.fov * Math.PI) / 360);
+    const tanH = tanV * this.camera.aspect;
+    const half = box.getSize(new THREE.Vector3()).multiplyScalar(0.5);
+    // The camera's own axes: towards it, to its right and up.
+    const back = new THREE.Vector3(Math.sin(phi) * Math.sin(theta), Math.cos(phi), Math.sin(phi) * Math.cos(theta));
+    const right = new THREE.Vector3(Math.cos(theta), 0, -Math.sin(theta));
+    const up = new THREE.Vector3().crossVectors(back, right);
+    const corner = new THREE.Vector3();
+    let radius = 0;
+    for (let i = 0; i < 8; i++) {
+      corner.set(i & 1 ? half.x : -half.x, i & 2 ? half.y : -half.y, i & 4 ? half.z : -half.z);
+      const near = corner.dot(back);
+      radius = Math.max(radius, near + Math.abs(corner.dot(right)) / tanH, near + Math.abs(corner.dot(up)) / tanV);
+    }
+    return radius * 1.06;
+  }
+
+  // Let the camera go far enough out to see all of a box, whichever way it looks.
+  setExtent(box) {
+    const size = box.getSize(new THREE.Vector3()).length();
+    const tan = Math.tan((this.camera.fov * Math.PI) / 360) * Math.min(1, this.camera.aspect);
+    this.maxRadius = Math.max(200, (size / 2) * (1 + 1 / tan) * 1.2);
   }
 
   setVerticalLimits(minY, maxY) {
@@ -144,8 +171,11 @@ export class TowerControls {
     this.maxY = maxY;
   }
 
-  update() {
-    const d = this.damping;
+  // `dt` = seconds since the last call, so a frame cap or a faster screen does not
+  // change how quickly the camera gets there. Returns true while anything moves.
+  update(dt = 1 / 60) {
+    if (!this.changed) return false;
+    const d = dampingFor(this.damping, dt);
     this.theta += (this.thetaGoal - this.theta) * d;
     this.phi += (this.phiGoal - this.phi) * d;
     this.radius += (this.radiusGoal - this.radius) * d;
@@ -156,6 +186,13 @@ export class TowerControls {
       Math.abs(this.phiGoal - this.phi) < 1e-4 &&
       Math.abs(this.radiusGoal - this.radius) < 1e-3 &&
       this.target.distanceToSquared(this.targetGoal) < 1e-6;
+    if (settled) {
+      this.theta = this.thetaGoal;
+      this.phi = this.phiGoal;
+      this.radius = this.radiusGoal;
+      this.target.copy(this.targetGoal);
+      this.changed = false;
+    }
 
     const sinPhi = Math.sin(this.phi);
     this.camera.position.set(
@@ -164,11 +201,14 @@ export class TowerControls {
       this.target.z + this.radius * sinPhi * Math.cos(this.theta)
     );
     this.camera.lookAt(this.target);
-
-    const moved = this.changed;
-    if (settled) this.changed = false;
-    return moved; // true while anything is still moving
+    return true;
   }
+}
+
+// How much of the way to go in `dt` seconds, for a motion that goes `perFrame`
+// of the way in each frame at 60 frames a second.
+export function dampingFor(perFrame, dt) {
+  return 1 - Math.pow(1 - perFrame, dt * 60);
 }
 
 function clamp(v, lo, hi) {
